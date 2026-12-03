@@ -1,0 +1,42 @@
+# Spotlane
+
+Ephemeral CI runners on the cheapest, fastest capacity across **AWS, GCP and Azure**, for
+**GitHub Actions, GitLab CI and Buildkite**. Self-hosted in your clouds, or fully managed by
+Spotlane Cloud.
+
+This repository holds the open-source parts of Spotlane: everything that runs in or touches
+your accounts, so you can audit it.
+
+| Path | What |
+|---|---|
+| `cmd/spotlane` | CLI: import `runs-on.yml`, validate config, create the GitHub App |
+| `pkg/labels` | Job label syntax (`spotlane=` and RunsOn-compatible `runs-on=`) |
+| `pkg/config` | `spotlane.yml` schema, validation, RunsOn importer |
+| `pkg/ci` | CI job model; GitHub App manifest |
+| `deploy/` | Installers and GitHub App manifest |
+
+Coming here next: the runner agent, one-click installers per cloud, runner image definitions
+and the cache action. The control plane is distributed as a signed container image.
+
+## Use
+
+```yaml
+jobs:
+  build:
+    runs-on: spotlane=${{ github.run_id }}/cpu=4/ram=16/arch=arm64
+```
+
+Existing RunsOn labels (`runs-on=${{ github.run_id }}/runner=2cpu-linux-x64`) work unchanged.
+
+## CLI
+
+```bash
+make build
+./bin/spotlane import runs-on .github/runs-on.yml > spotlane.yml
+./bin/spotlane validate spotlane.yml
+./bin/spotlane github-app create -org <org> -url https://<control-plane>
+```
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

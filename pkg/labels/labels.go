@@ -1,0 +1,217 @@
+package labels
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+type Arch string
+
+const (
+	ArchX64   Arch = "x64"
+	ArchARM64 Arch = "arm64"
+)
+
+type SpotMode string
+
+const (
+	SpotPreferred SpotMode = "preferred"
+	SpotRequired  SpotMode = "required"
+	SpotDisabled  SpotMode = "disabled"
+)
+
+type Range struct {
+	Min int `json:"min"`
+	Max int `json:"max,omitempty"`
+}
+
+type JobSpec struct {
+	RunID    string `json:"runId"`
+	Runner   string `json:"runner,omitempty"`
+	AutoSize bool   `json:"autoSize,omitempty"`
+
+	CPU      Range  `json:"cpu"`
+	RAMGiB   Range  `json:"ramGiB"`
+	Arch     Arch   `json:"arch,omitempty"`
+	OS       string `json:"os,omitempty"`
+	GPU      int    `json:"gpu,omitempty"`
+	GPUModel string `json:"gpuModel,omitempty"`
+
+	DiskGiB  int      `json:"diskGiB,omitempty"`
+	Families []string `json:"families,omitempty"`
+	Image    string   `json:"image,omitempty"`
+
+	Clouds  []string `json:"clouds,omitempty"`
+	Regions []string `json:"regions,omitempty"`
+	Spot    SpotMode `json:"spot,omitempty"`
+	Private bool     `json:"private,omitempty"`
+	Extras  []string `json:"extras,omitempty"`
+
+	Compat bool `json:"compat,omitempty"`
+
+	Unknown map[string]string `json:"unknown,omitempty"`
+}
+
+var ErrNotSpotlane = errors.New("labels: no spotlane or runs-on label")
+
+func Find(jobLabels []string) (*JobSpec, error) {
+	for _, l := range jobLabels {
+		if strings.HasPrefix(l, "spotlane=") || strings.HasPrefix(l, "runs-on=") {
+			return Parse(l)
+		}
+	}
+	return nil, ErrNotSpotlane
+}
+
+func Parse(label string) (*JobSpec, error) {
+	segs := strings.Split(strings.TrimSpace(label), "/")
+	head, runID, ok := strings.Cut(segs[0], "=")
+	if !ok || (head != "spotlane" && head != "runs-on") {
+		return nil, ErrNotSpotlane
+	}
+	if runID == "" {
+		return nil, fmt.Errorf("labels: %q has empty run id", label)
+	}
+
+	spec := &JobSpec{RunID: runID, Compat: head == "runs-on", Spot: SpotPreferred}
+	for _, seg := range segs[1:] {
+		if seg == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(seg, "=")
+		if !ok {
+			return nil, fmt.Errorf("labels: segment %q is not key=value", seg)
+		}
+		if err := spec.set(k, v); err != nil {
+			return nil, fmt.Errorf("labels: %s: %w", k, err)
+		}
+	}
+	if spec.Runner != "" && spec.Compat {
+		applyRunsOnDefaultRunner(spec)
+	}
+	return spec, nil
+}
+
+func (s *JobSpec) set(k, v string) error {
+	var err error
+	switch k {
+	case "runner":
+		s.Runner = v
+	case "size":
+		s.AutoSize = v == "auto"
+	case "cpu":
+		s.CPU, err = parseRange(v)
+	case "ram":
+		s.RAMGiB, err = parseRange(v)
+	case "arch":
+		s.Arch, err = ParseArch(v)
+	case "os":
+		s.OS = v
+	case "gpu":
+		s.GPU, err = strconv.Atoi(v)
+	case "gpu-model":
+		s.GPUModel = v
+	case "disk", "volume":
+
+		size, _, _ := strings.Cut(v, ":")
+		s.DiskGiB, err = strconv.Atoi(strings.TrimSuffix(strings.ToLower(size), "gb"))
+	case "family":
+		s.Families = splitList(v)
+	case "image":
+		s.Image = v
+	case "cloud":
+		s.Clouds = splitList(v)
+	case "region":
+		s.Regions = splitList(v)
+	case "spot":
+		s.Spot, err = ParseSpot(v)
+	case "private":
+		s.Private = v == "true"
+	case "extras":
+		s.Extras = splitList(v)
+	default:
+		if s.Unknown == nil {
+			s.Unknown = map[string]string{}
+		}
+		s.Unknown[k] = v
+	}
+	return err
+}
+
+func applyRunsOnDefaultRunner(s *JobSpec) {
+	var cpu int
+	var osName, arch string
+	if n, _ := fmt.Sscanf(s.Runner, "%dcpu-%s", &cpu, &osName); n != 2 {
+		return
+	}
+	osName, arch, ok := strings.Cut(osName, "-")
+	if !ok {
+		return
+	}
+	a, err := ParseArch(arch)
+	if err != nil {
+		return
+	}
+	if s.CPU.Min == 0 {
+		s.CPU = Range{Min: cpu, Max: cpu}
+	}
+	if s.OS == "" {
+		s.OS = osName
+	}
+	if s.Arch == "" {
+		s.Arch = a
+	}
+}
+
+func parseRange(v string) (Range, error) {
+	lo, hi, isRange := strings.Cut(v, "+")
+	if isRange && hi == "" {
+		n, err := strconv.Atoi(lo)
+		return Range{Min: n}, err
+	}
+	lo, hi, isRange = strings.Cut(v, "-")
+	min, err := strconv.Atoi(lo)
+	if err != nil {
+		return Range{}, err
+	}
+	if !isRange {
+		return Range{Min: min, Max: min}, nil
+	}
+	max, err := strconv.Atoi(hi)
+	if err != nil {
+		return Range{}, err
+	}
+	if max < min {
+		return Range{}, fmt.Errorf("max %d < min %d", max, min)
+	}
+	return Range{Min: min, Max: max}, nil
+}
+
+func ParseArch(v string) (Arch, error) {
+	switch strings.ToLower(v) {
+	case "x64", "amd64", "x86_64":
+		return ArchX64, nil
+	case "arm64", "aarch64":
+		return ArchARM64, nil
+	}
+	return "", fmt.Errorf("unknown arch %q", v)
+}
+
+func ParseSpot(v string) (SpotMode, error) {
+	switch v {
+	case "true", "preferred", "price-capacity-optimized", "lowest-price", "capacity-optimized":
+		return SpotPreferred, nil
+	case "required":
+		return SpotRequired, nil
+	case "false", "disabled":
+		return SpotDisabled, nil
+	}
+	return "", fmt.Errorf("unknown spot mode %q", v)
+}
+
+func splitList(v string) []string {
+	parts := strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == '+' })
+	return parts
+}

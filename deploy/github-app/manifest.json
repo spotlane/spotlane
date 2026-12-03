@@ -1,0 +1,20 @@
+{
+  "name": "Spotlane (YOUR-ORG)",
+  "url": "https://spotlane.example.com",
+  "description": "Ephemeral CI runners on the cheapest, fastest capacity across AWS, GCP and Azure.",
+  "hook_attributes": {
+    "url": "https://spotlane.example.com/webhooks/github",
+    "active": true
+  },
+  "setup_url": "https://spotlane.example.com/settings/github",
+  "public": false,
+  "default_permissions": {
+    "actions": "read",
+    "contents": "read",
+    "metadata": "read",
+    "organization_self_hosted_runners": "write"
+  },
+  "default_events": [
+    "workflow_job"
+  ]
+}

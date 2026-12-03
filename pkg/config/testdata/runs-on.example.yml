@@ -1,0 +1,52 @@
+admins:
+  - octocat
+
+images:
+  custom-arm:
+    platform: linux
+    arch: x64
+    owner: "000000000000"
+    name: custom-ubuntu24-full-arm64-20260101000000
+
+runners:
+  small-arm:
+    image: custom-arm
+    cpu: 1
+
+  build-x64:
+    image: ubuntu24-full-amd64
+    cpu: [4, 8]
+    spot: price-capacity-optimized
+    extras: s3-cache+tmpfs
+
+  big-mem-arm:
+    image: ubuntu24-full-arm64
+    spot: lowest-price
+    family: [r7g.4xlarge, r6g.4xlarge]
+
+  tiny-x64:
+    image: ubuntu24-full-amd64
+    family: t3a.micro
+
+  windows-x64:
+    image: windows25-full-x64
+    cpu: [8, 16]
+    volume: 120gb
+    family: ["m7i", "c7i"]
+
+  gpu-x64:
+    image: ubuntu24-gpu-x64
+    family: ["g4dn.xlarge"]
+    spot: false
+
+  bad-image:
+    image: some-vendor-image
+    cpu: 2
+
+pools:
+  windows-x64:
+    runner: windows-x64
+    schedule:
+      - name: default
+        stopped: 1
+        hot: 0
