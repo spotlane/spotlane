@@ -1,0 +1,147 @@
+resource "google_firestore_database" "this" {
+  name                    = var.firestore_database
+  location_id             = local.firestore_loc
+  type                    = "FIRESTORE_NATIVE"
+  concurrency_mode        = "OPTIMISTIC"
+  delete_protection_state = var.deletion_protection ? "DELETE_PROTECTION_ENABLED" : "DELETE_PROTECTION_DISABLED"
+  deletion_policy         = var.firestore_deletion_policy
+
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_firestore_index" "jobs_org_state_queued" {
+  database   = google_firestore_database.this.name
+  collection = "jobs"
+
+  fields {
+    field_path = "orgId"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "state"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "queuedAt"
+    order      = "ASCENDING"
+  }
+}
+
+resource "google_firestore_index" "jobs_org_queued" {
+  database   = google_firestore_database.this.name
+  collection = "jobs"
+
+  fields {
+    field_path = "orgId"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "queuedAt"
+    order      = "ASCENDING"
+  }
+}
+
+resource "google_firestore_index" "jobs_state_queued" {
+  database   = google_firestore_database.this.name
+  collection = "jobs"
+
+  fields {
+    field_path = "state"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "queuedAt"
+    order      = "ASCENDING"
+  }
+}
+
+resource "google_firestore_index" "instances_org_state_launched" {
+  database   = google_firestore_database.this.name
+  collection = "instances"
+
+  fields {
+    field_path = "orgId"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "state"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "launchedAt"
+    order      = "ASCENDING"
+  }
+}
+
+resource "google_firestore_index" "instances_org_launched" {
+  database   = google_firestore_database.this.name
+  collection = "instances"
+
+  fields {
+    field_path = "orgId"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "launchedAt"
+    order      = "ASCENDING"
+  }
+}
+
+resource "google_firestore_index" "instances_state_launched" {
+  database   = google_firestore_database.this.name
+  collection = "instances"
+
+  fields {
+    field_path = "state"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "launchedAt"
+    order      = "ASCENDING"
+  }
+}
+
+resource "google_firestore_field" "body_exemption" {
+  for_each = toset(["jobs", "instances", "orgSettings"])
+
+  database   = google_firestore_database.this.name
+  collection = each.value
+  field      = "body"
+
+  index_config {}
+}
+
+resource "google_storage_bucket" "blobs" {
+  name                        = "${var.project_id}-${var.name}"
+  location                    = var.region
+  storage_class               = "STANDARD"
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  force_destroy               = !var.deletion_protection
+
+  soft_delete_policy {
+    retention_duration_seconds = 0
+  }
+
+  lifecycle_rule {
+    condition {
+      age            = var.telemetry_retention_days
+      matches_prefix = ["telemetry/"]
+    }
+    action {
+      type = "Delete"
+    }
+  }
+
+  lifecycle_rule {
+    condition {
+      age            = var.bootstrap_retention_days
+      matches_prefix = ["bootstrap/"]
+    }
+    action {
+      type = "Delete"
+    }
+  }
+
+  depends_on = [google_project_service.apis]
+}

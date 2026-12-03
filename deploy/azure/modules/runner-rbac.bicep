@@ -1,0 +1,45 @@
+@description('Principal id of the spotlane-server managed identity.')
+param principalId string
+
+param roleNameSuffix string
+
+resource runnerOperator 'Microsoft.Authorization/roleDefinitions@2022-04-01' = {
+  name: guid(resourceGroup().id, 'spotlane-runner-operator')
+  properties: {
+    roleName: 'Spotlane runner operator (${roleNameSuffix})'
+    description: 'Creates, lists and deletes Spotlane runner VMs, NICs and OS disks in this resource group.'
+    type: 'CustomRole'
+    assignableScopes: [
+      resourceGroup().id
+    ]
+    permissions: [
+      {
+        actions: [
+          'Microsoft.Compute/virtualMachines/read'
+          'Microsoft.Compute/virtualMachines/write'
+          'Microsoft.Compute/virtualMachines/delete'
+          'Microsoft.Compute/disks/read'
+          'Microsoft.Compute/disks/write'
+          'Microsoft.Compute/disks/delete'
+          'Microsoft.Network/networkInterfaces/read'
+          'Microsoft.Network/networkInterfaces/write'
+          'Microsoft.Network/networkInterfaces/delete'
+          'Microsoft.Network/networkInterfaces/join/action'
+          'Microsoft.Network/virtualNetworks/subnets/join/action'
+        ]
+        notActions: []
+        dataActions: []
+        notDataActions: []
+      }
+    ]
+  }
+}
+
+resource assignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(resourceGroup().id, runnerOperator.id, principalId)
+  properties: {
+    roleDefinitionId: runnerOperator.id
+    principalId: principalId
+    principalType: 'ServicePrincipal'
+  }
+}

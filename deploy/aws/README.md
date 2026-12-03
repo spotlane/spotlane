@@ -1,0 +1,497 @@
+# Spotlane on AWS (self-hosted installer)
+
+`template.yaml` is a plain CloudFormation template that deploys the Spotlane control plane into
+your AWS account, in one Region. Everything is pay-per-use, so an idle install costs almost nothing
+(see [Cost](#cost)). Runner VMs are launched by the control plane, one per CI job, spot first.
+
+```
+CI webhook ──▶ Function URL ──▶ Lambda (spotlane-server + Lambda Web Adapter) ──▶ DynamoDB, S3, Secrets Manager
+agent on VM ─▶ Function URL ─┘        ▲   ▲                  │
+                                      │   │                  ├──▶ SQS (place/watch/reap) ──┐
+         EventBridge Scheduler ───────┘   └──── SQS event source mapping ◀──────────────────┘
+         rate(1 minute) tick                                 └──▶ EC2 RunInstances / TerminateInstances (runner VMs)
+```
+
+| Resource | Notes |
+|---|---|
+| `AWS::Lambda::Function` | arm64, container image from `ServerImageUri`, 60 s timeout, not in a VPC (no NAT needed). |
+| `AWS::Lambda::Url` | `AuthType: NONE`, buffered. Webhooks and agents call it. |
+| `AWS::DynamoDB::Table` | Exactly `CreateTableInput` from the server (on-demand, `pk`/`sk`, GSIs `byOrgState` and `byState`, projection `ALL`). Retained on delete. |
+| `AWS::SQS::Queue` ×2 | Standard queue, `DelaySeconds=0`, visibility 360 s, redrive to a DLQ after 5 receives, SSE-SQS. |
+| `AWS::Lambda::EventSourceMapping` | Queue → function, `ReportBatchItemFailures`, batch 5, no batching window, max concurrency 10. |
+| `AWS::Scheduler::Schedule` | `rate(1 minute)`, flexible window off, no retries (the next tick follows anyway). |
+| `AWS::S3::Bucket` | Private (public access block, bucket-owner-enforced), SSE-S3, TLS-only policy, lifecycle: `telemetry/` 30 days, `bootstrap/` 7 days. Retained on delete. |
+| `AWS::SecretsManager::Secret` | `token-key`, `internal-key`, `auth/admin-token` and `auth/session-keys` generated at deploy time (64 letters and digits). Empty placeholders for the CI provider's secrets and, for a confidential OIDC client, `auth/oidc-client-secret`. |
+| `AWS::SSM::Parameter` | `/<stack>/server.yaml`, the server config (no secrets in it). |
+| VPC (optional) | When `ExistingSubnetMap` is empty: one VPC, 2 or 3 public subnets (one per AZ, public IPv4 on launch), an internet gateway, an egress-only security group. No NAT gateway. |
+| IAM | Lambda execution role (least privilege, below), runner role + instance profile with no permissions, scheduler role (`lambda:InvokeFunction` on the function only). |
+
+## Why plain CloudFormation and not SAM
+
+SAM would save about 40 lines (function URL permissions, event source, schedule), but it adds a
+transform, which needs `CAPABILITY_AUTO_EXPAND` on every create and update and makes the processed
+template differ from the file you review. Plain CloudFormation is what the console shows in the
+quick-create page, `cfn-lint` validates it directly, and every permission is visible in the file.
+The template only needs `CAPABILITY_IAM` (no named IAM resources).
+
+## Before you deploy
+
+1. **Server image in your ECR.** Lambda only runs images from an Amazon ECR repository in the same
+   Region as the function; images from other accounts need a repository policy on both sides.
+   Copy the signed `spotlane-server` arm64 image into a private repository in your account and
+   Region, verify the signature, and pass it by digest (`...@sha256:...`).
+   ([Lambda container images](https://docs.aws.amazon.com/lambda/latest/dg/images-create.html))
+2. **Runner image.** An AMI (or an SSM parameter that resolves to one) with `/usr/local/bin/spotlane`
+   installed. SSM parameters must live under `RunnerImageParameterPrefix` (default `/spotlane/`) or
+   be public `/aws/service/...` parameters; the control plane role can resolve only those.
+3. **Spot service-linked role.** EC2 creates `AWSServiceRoleForEC2Spot` automatically only for
+   console launches; for API launches it must already exist
+   ([docs](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/service-linked-roles-spot-instance-requests.html)).
+   Check with `aws iam get-role --role-name AWSServiceRoleForEC2Spot`; if it is missing, set
+   `CreateSpotServiceLinkedRole=true` (stack creation fails if it already exists).
+4. **CI app.** For GitHub, create the app with `spotlane github-app create` (see
+   `deploy/github-app`). You need its App ID now; the webhook URL is a stack output, so update the
+   app's webhook URL after the stack is created. For GitLab or Buildkite, see `deploy/gitlab` or
+   `deploy/buildkite`.
+
+## One-click launch
+
+Host `template.yaml` in S3 and use a CloudFormation quick-create link
+([format](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-create-stacks-quick-create-links.html)):
+
+```
+https://<region>.console.aws.amazon.com/cloudformation/home?region=<region>#/stacks/create/review?templateURL=<url-encoded https://<bucket>.s3.<region>.amazonaws.com/spotlane/aws/template.yaml>&stackName=spotlane&param_CIProvider=github&param_GitHubAppId=<id>&param_ServerImageUri=<url-encoded image uri>&param_RunnerImageArm64=<ami or ssm name>
+```
+
+Parameters given as `param_<Name>` prefill the form; the user still acknowledges `CAPABILITY_IAM`.
+CLI equivalent:
+
+```sh
+aws cloudformation deploy --stack-name spotlane --template-file template.yaml --capabilities CAPABILITY_IAM \
+  --parameter-overrides CIProvider=github GitHubAppId=123456 \
+    ServerImageUri=111122223333.dkr.ecr.eu-west-1.amazonaws.com/spotlane/server@sha256:<digest> \
+    RunnerImageArm64=/spotlane/images/ubuntu24-full-arm64
+```
+
+## Parameters
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `ServerImageUri` | — | Server image in private ECR, this Region, tag or digest. |
+| `CIProvider` | `github` | `github`, `gitlab` or `buildkite`. Decides the `ci:` block and which secret placeholders exist. |
+| `GitHubAppId` | `0` | GitHub App ID. |
+| `GitLabBaseUrl` | `https://gitlab.com` | GitLab instance URL. |
+| `RunnerImageArm64` | — | `ami-…`, `resolve:ssm:…` or an SSM parameter name. Becomes image `ubuntu24-full-arm64`. |
+| `RunnerImageX64` | empty | Same for x64 (`ubuntu24-full-x64`); empty means x64 jobs fail with "no image". |
+| `RunnerImageParameterPrefix` | `/spotlane/` | SSM path the control plane may resolve images from. |
+| `PricingRegion` | `us-east-1` | Price List Query API endpoint (`us-east-1`, `eu-central-1`, `ap-south-1`). |
+| `CreateSpotServiceLinkedRole` | `false` | See "Before you deploy". |
+| `ExistingSubnetMap` | empty | `az=subnet-id` pairs, comma separated, for example `eu-west-1a=subnet-0abc,eu-west-1b=subnet-0def`. Empty creates the VPC. Subnets must give instances a route to the internet (public IP + IGW, or NAT). |
+| `ExistingSecurityGroupIds` | empty | Runner security groups with existing subnets; empty uses the VPC default group. |
+| `VpcCidr` / `AvailabilityZoneCount` | `10.42.0.0/16` / `3` | Created VPC only; `/20` per subnet. Use 2 in Regions with two AZs. |
+| `LambdaMemoryMB` | 512 | Function memory (CPU scales with it). |
+| `QueueBatchSize` / `QueueMaxConcurrency` | 5 / 10 | SQS event source tuning. Concurrency caps parallel EC2 API calls. |
+| `LogRetentionDays` / `TelemetryRetentionDays` | 14 / 30 | CloudWatch Logs retention / S3 `telemetry/` expiry. |
+| `OidcIssuer` | empty | OpenID Connect issuer URL, exactly as the provider's discovery document states it. Empty: sign-in with the admin token only. |
+| `OidcClientId` | empty | Client ID registered at the provider. Required with `OidcIssuer`. |
+| `OidcConfidentialClient` | `false` | `true` creates `<stack>/auth/oidc-client-secret` and sets `clientSecretName`; `false` is a public client (PKCE only). |
+| `OidcAllowedEmails` / `OidcAllowedDomains` / `OidcAllowedGroups` | empty | Comma-separated allow lists, no spaces around commas. With `OidcIssuer`, at least one is required (a template rule rejects the stack otherwise). A user must match every list category that is set: verified email in the emails or exact domain list, and a value of the `groups` claim in the groups list. |
+
+Runner VMs run only in the stack's Region (`clouds.aws.regions` = stack Region). More Regions need a
+network per Region and are not covered by this template yet.
+
+## Authentication
+
+The web UI and `/api/v1` require sign-in (the server refuses to start on AWS without an `auth`
+block). The template writes this block into `server.yaml`:
+
+```yaml
+auth:
+  adminTokenSecretName: auth/admin-token
+  sessionKeySecretName: auth/session-keys
+  issuer: "https://login.example.com/tenant/v2.0"   # only when OidcIssuer is set
+  clientID: "spotlane"
+  clientSecretName: auth/oidc-client-secret          # only when OidcConfidentialClient=true
+  allowedDomains: ["example.com"]
+```
+
+- **Admin token** (`<stack>/auth/admin-token`): 64 random letters and digits, inside the server's
+  32 to 512 character range. It is a standing break-glass credential: use it as
+  `Authorization: Bearer <token>` for scripts, or at `<ControlPlaneURL>/auth/token-login` in a
+  browser. Writing CI secrets from the setup wizard requires an admin-token session.
+- **Session keys** (`<stack>/auth/session-keys`): the server reads one base64 key of at least 32
+  bytes per line. 64 letters and digits are valid standard base64 (length a multiple of 4, every
+  character in the base64 alphabet) and decode to 48 bytes. Pre-creating the secret avoids the race
+  where two cold instances each generate a key. The server rotates it with `PutSecretValue`.
+- **OIDC** is optional. The redirect URI to register at the provider is the `OidcRedirectURI`
+  output (`<ControlPlaneURL>/auth/callback`). Because the Function URL exists only after the stack
+  is created, create the stack without OIDC first, register the client with that redirect URI,
+  then update the stack with the `Oidc*` parameters.
+
+## After the stack is created
+
+1. Retrieve the admin token (it never appears in outputs):
+
+   ```sh
+   aws secretsmanager get-secret-value --secret-id spotlane/auth/admin-token --query SecretString --output text
+   ```
+
+   Optional hardening: the server also accepts `sha256:<64 hex>` of the token, so a reader of the
+   secret cannot replay it. Keep the raw token elsewhere, then
+   `aws secretsmanager put-secret-value --secret-id spotlane/auth/admin-token --secret-string "sha256:$(printf %s "$TOKEN" | shasum -a 256 | cut -d' ' -f1)"`.
+   Rotate the token after break-glass use the same way; the server re-reads it within a minute.
+2. Put the CI secrets (the placeholders are empty; the server will not start until they hold a
+   value). With the default stack name `spotlane`:
+
+   ```sh
+   aws secretsmanager put-secret-value --secret-id spotlane/github/private-key --secret-string file://app.private-key.pem
+   aws secretsmanager put-secret-value --secret-id spotlane/github/webhook-secret --secret-string '<webhook secret>'
+   ```
+
+   GitLab: `spotlane/gitlab/api-token`, `spotlane/gitlab/webhook-secret`. Buildkite:
+   `spotlane/buildkite/webhook-secret`, `spotlane/buildkite/agent-token`, and optionally
+   `spotlane/buildkite/api-token` (REST API token with `read_build_logs`, used only to read job logs
+   for failure triage; leave it empty to skip).
+   You can also enter them in the setup wizard while signed in with the admin token; the control
+   plane role can write exactly these secrets.
+3. Optional OIDC: register a client at your provider with the `OidcRedirectURI` output as redirect
+   URI, update the stack with `OidcIssuer`, `OidcClientId`, at least one allow list and, for a
+   confidential client, `OidcConfidentialClient=true`; then
+   `aws secretsmanager put-secret-value --secret-id spotlane/auth/oidc-client-secret --secret-string '<client secret>'`.
+4. Set the CI webhook URL to the `WebhookURL` output (`https://<id>.lambda-url.<region>.on.aws/webhooks/<provider>`).
+5. Optional: attach policies to `RunnerRoleArn` if jobs need AWS access (it has none).
+
+## How queue and tick events reach the server
+
+### What Lambda Web Adapter does (resolved from its source, v1.1.0)
+
+Lambda Web Adapter (LWA) runs as an extension inside the image and turns every Lambda invocation
+into an HTTP request to the server on `127.0.0.1:8080`
+([README](https://github.com/awslabs/aws-lambda-web-adapter), `src/lib.rs`
+`Adapter::fetch_response`; event parsing in
+[lambda_http](https://github.com/awslabs/aws-lambda-rust-runtime/tree/main/lambda-http) `deserializer.rs`,
+`request.rs`, `response.rs`):
+
+1. The event JSON is tried, in order, as API Gateway REST, API Gateway HTTP (payload v2, which is
+   also the Function URL format), ALB, WebSocket and VPC Lattice. Each of those shapes requires a
+   `requestContext` object. Anything else is a **pass-through** event.
+2. A pass-through event becomes `POST <AWS_LWA_PASS_THROUGH_PATH>` (default `/events`) with
+   `Content-Type: application/json` and the **raw event JSON as the body**, unchanged.
+3. On every request LWA sets `x-amzn-request-context` (and `x-amzn-lambda-context`) with
+   `HeaderMap::insert`, which **replaces** any client-supplied header of the same name. For a
+   pass-through event the request context is the unit enum variant `RequestContext::PassThrough`
+   serialized by an untagged serde enum, i.e. the header value is exactly `null`. For a Function
+   URL request it is the HTTP API v2 request context, a JSON object (`accountId`, `apiId`,
+   `domainName`, `http`, `requestId`, ...).
+4. The response to a pass-through event ignores the HTTP status code. If the response body is
+   text (Content-Type `application/json`, `text/*`, `+json`, ...), it is parsed as JSON and
+   returned as the function result; invalid JSON or a binary body (any other Content-Type) becomes
+   `null`. If the server drops the connection or the invocation times out, the invocation fails.
+
+So with `AWS_LWA_PASS_THROUGH_PATH=/internal/v1/aws/events`:
+
+| Source | Invocation | Request the server sees |
+|---|---|---|
+| SQS event source mapping | synchronous, event `{"Records":[{messageId, receiptHandle, body, attributes, messageAttributes, md5OfBody, eventSource:"aws:sqs", eventSourceARN, awsRegion}, ...]}` | `POST /internal/v1/aws/events`, body = that JSON, `x-amzn-request-context: null` |
+| EventBridge Scheduler | Lambda `Invoke` templated target, payload = the schedule's `Input` with context attributes substituted | `POST /internal/v1/aws/events`, body = `{"spotlane":"tick","scheduleArn":"arn:aws:scheduler:…:schedule/default/<stack>-tick","scheduledTime":"2026-…Z","executionId":"…"}`, `x-amzn-request-context: null` |
+| Function URL (anyone on the internet) | HTTP API v2 event | the requested method and path (including `/internal/v1/aws/events` if someone POSTs it), `x-amzn-request-context: {"accountId":…,"http":{…},…}` |
+
+The tick `Input` deliberately has no `requestContext` key, so LWA never mistakes it for an HTTP
+event (a unit test asserts this). Context attributes: [Scheduler docs](https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-schedule-context-attributes.html);
+Lambda templated target and `lambda:InvokeFunction` role: [docs](https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html).
+
+**Distinguishing internal invocations from public requests.** Only principals with
+`lambda:InvokeFunction` on the function can produce a non-HTTP invocation: the event source
+mapping (the function's own role), the scheduler role, and your account admins. The public
+resource policy allows `lambda:InvokeFunction` only with `lambda:InvokedViaFunctionUrl=true`
+([function URL auth](https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html)), and every Function
+URL request reaches the server with a non-null `x-amzn-request-context` that the caller cannot
+override. Therefore `x-amzn-request-context == "null"` on `POST /internal/v1/aws/events` is a
+platform-verified "came from a direct invoke" signal. Defense in depth on top of it: SQS records
+must come from the configured queue ARN and carry a valid HMAC message attribute; tick events must
+name the configured schedule ARN and a recent `scheduledTime`.
+
+**Batches and partial failure.** With `FunctionResponseTypes: [ReportBatchItemFailures]`, Lambda
+deletes every message of the batch except those listed in
+`{"batchItemFailures":[{"itemIdentifier":"<messageId>"}]}`; an empty list or a `null` response is
+full success; invalid JSON, an empty/unknown `itemIdentifier`, or a function error fails the whole
+batch ([docs](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html)).
+Because LWA turns a non-JSON body into `null` (= success, messages deleted), the server **must**
+answer with `Content-Type: application/json`. `AWS_LWA_ERROR_STATUS_CODES` is left unset so that
+public HTTP responses keep their status codes; the events endpoint never relies on status codes.
+Failed messages reappear after the visibility timeout (360 s = 6 × function timeout, as the
+[SQS event source docs](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html)
+recommend) and go to the DLQ after 5 receives.
+
+**Async tick retries.** `AWS::Lambda::EventInvokeConfig` sets 0 retries and 60 s max age for
+asynchronous invocations, and the schedule has 0 retries, so a failed tick is simply replaced by
+the next one. The Scheduler docs do not state whether the Lambda templated target invokes
+synchronously or asynchronously; both settings are harmless either way.
+
+## Server changes required
+
+The template is written against these changes; none of them is in `spotlane-server` today.
+
+### 1. Read `server.yaml` from SSM Parameter Store
+
+The config contains the Function URL, and the Function URL is created from the function, so the
+config cannot be an environment variable of that function (circular dependency). It is an SSM
+`String` parameter (Standard tier: free, 4 KB; the rendered config is ~1 KB and a test enforces
+the limit). Change `cmd/spotlane-server/main.go`:
+
+- If `SPOTLANE_SERVER_CONFIG_SSM_PARAMETER` is set, call `ssm:GetParameter` with that name (region
+  from `AWS_REGION`, credentials from the default chain) and pass `Parameter.Value` to
+  `app.LoadConfig`; otherwise keep the file path behaviour (`-config` / `SPOTLANE_SERVER_CONFIG`).
+- New dependency `github.com/aws/aws-sdk-go-v2/service/ssm` (same SDK family as the existing AWS
+  clients; needs the separate dependency review required by ENGINEERING.md). Alternative without a
+  new module: store the config as a Secrets Manager secret (client already present), at
+  $0.40/month more.
+- `SPOTLANE_CONFIG_REVISION` is set by the template only to force new execution environments when
+  any config input changes; the server ignores it.
+
+### 2. Container image with Lambda Web Adapter
+
+The repo has no Dockerfile yet. The image must contain the adapter as an extension and run as a
+plain HTTP server ([LWA README](https://github.com/awslabs/aws-lambda-web-adapter)):
+
+```dockerfile
+FROM public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0 AS lwa
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=lwa /lambda-adapter /opt/extensions/lambda-adapter
+COPY bin/spotlane-server /usr/local/bin/spotlane-server
+ENTRYPOINT ["/usr/local/bin/spotlane-server"]
+```
+
+Build for `linux/arm64` only (Lambda rejects multi-architecture images). The template sets
+`AWS_LWA_PORT=8080`, `AWS_LWA_READINESS_CHECK_PATH=/healthz`, `SPOTLANE_ADDR=127.0.0.1:8080`.
+
+### 3. AWS events endpoint: `POST /internal/v1/aws/events`
+
+Registered only when `platform.kind == aws` (or when `SPOTLANE_AWS_QUEUE_ARN` is set), in
+`internal/server`:
+
+1. **Platform check.** `r.Header.Get("X-Amzn-Request-Context") == "null"`, else `404` (do not
+   reveal the endpoint to Function URL callers). Read at most 6 MB (Lambda synchronous payload
+   limit).
+2. **Dispatch** on the JSON body:
+   - `Records` present: SQS batch. For each record, concurrently (bounded, e.g. 10) and with a
+     context deadline taken from `x-amzn-lambda-context` `deadline` minus a margin:
+     - `eventSource == "aws:sqs"` and `eventSourceARN == $SPOTLANE_AWS_QUEUE_ARN`, else failure;
+     - `sig.Verify(internalKey, messageAttributes["X-Spotlane-Signature"].stringValue, []byte(body), now, HMACAuth.MessageAge)`
+       (8-day window), else failure;
+     - `json.Unmarshal(body, &platform.Message)` then `Core.HandleMessage`; `nil` or
+       `core.ErrIgnored` is success, any other error is a failure.
+     - Respond `200`, `Content-Type: application/json`,
+       `{"batchItemFailures":[{"itemIdentifier":"<messageId>"},...]}` (empty list when all
+       succeeded). Poison messages (bad signature, bad JSON, `ErrBadRequest`) are reported as
+       failures too, so they end up in the DLQ after 5 receives instead of disappearing.
+   - `spotlane == "tick"`: require `scheduleArn == $SPOTLANE_AWS_TICK_SCHEDULE_ARN` and
+     `scheduledTime` within `sig.DefaultSkew` (5 min) of now, then `Core.Tick`; respond
+     `200 application/json` with the `TickReport`.
+   - anything else: log and respond `200 {}` (only principals with `lambda:InvokeFunction` can
+     send it).
+3. The existing `/internal/v1/messages` and `/internal/v1/tick` stay unchanged for GCP/Azure; on
+   AWS nothing calls them and they remain HMAC-protected.
+
+Tick authentication is the platform check plus the schedule ARN and time; Scheduler cannot compute
+an HMAC, and the tick is idempotent. This is the AWS form of "platform-verified caller" in
+DESIGN.md §3.
+
+### 4. Sign queue messages (the signer hook from DESIGN.md §6)
+
+`internal/platform/aws.Queue.Enqueue` must add an SQS message attribute
+`X-Spotlane-Signature` (`DataType: String`, value `sig.Sign(internalKey, body, now)` over the exact
+`MessageBody`). The internal key is read from Secrets after the platform is built, so `app.build`
+needs to install the signer after `b.key(ctx, SecretInternalKey)` (for example
+`Queue.SetSigner(func([]byte) string)` or passing the key into `plataws.New`). SQS attribute names
+allow letters, digits, `-`, `_`, `.`
+([SendMessage](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html)).
+
+### 5. Smaller items
+
+- Secret names `github/webhook-secret`, `gitlab/webhook-secret` and `buildkite/webhook-secret`
+  end with a hyphen followed by six characters (`-secret`), which the Secrets Manager docs say not
+  to do because of partial-ARN ambiguity
+  ([CreateSecret Name](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_CreateSecret.html)).
+  Lookups by full name are expected to work, but renaming (e.g. `webhook-token`) removes the risk.
+  The template uses the current names (a test pins them to `internal/app/build.go`).
+- `controlPlaneURL` is the Function URL without the trailing slash.
+
+## IAM: what the control plane role can do
+
+Derived from the calls in `internal/platform/aws` and `internal/cloud/aws`; a unit test pins the
+list.
+
+| Statement | Actions | Resource / condition | Used by |
+|---|---|---|---|
+| Logs | `logs:CreateLogStream`, `logs:PutLogEvents` | the function's log group | Lambda runtime |
+| PullServerImage | `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer` | the repository in `ServerImageUri` | Lambda image pull |
+| ReadConfig | `ssm:GetParameter` | `/<stack>/server.yaml` | server change 1 |
+| Store | `dynamodb:GetItem`, `PutItem`, `Query` | table and its indexes | `Store` |
+| Enqueue | `sqs:SendMessage` | queue | `Queue.Enqueue` |
+| ConsumeQueue | `sqs:ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes` | queue | event source mapping (Lambda polls with the function role) |
+| Secrets | `secretsmanager:GetSecretValue` | `secret:<stack>/*` | `Secrets.Get` |
+| WriteSecrets | `secretsmanager:PutSecretValue` | the ARNs of `auth/session-keys` and the enabled CI provider's two secrets | `Secrets.Put`: session-key rotation, setup wizard `POST /api/v1/setup/secrets` |
+| BlobObjects / BlobList | `s3:GetObject`, `PutObject`, `DeleteObject` / `s3:ListBucket` | bucket objects / bucket | `Blobs` (`ListBucket` makes a missing key a 404 instead of 403) |
+| Discover | `ec2:DescribeInstanceTypes`, `DescribeSpotPriceHistory`, `DescribeImages`, `DescribeInstances`, `pricing:GetProducts` | `*` (these actions have no resource-level permissions) | offerings, root device, `ListManaged` |
+| LaunchTaggedOnly | `ec2:RunInstances` | `instance/*`, `volume/*` with `aws:RequestTag/spotlane-managed = true` | `Launch` |
+| LaunchSupportingResources | `ec2:RunInstances` | images, subnets, security groups, network interfaces, spot requests in this Region/account | `Launch` |
+| TagOnLaunch | `ec2:CreateTags` | instance, volume, spot request, only with `ec2:CreateAction = RunInstances` | tag-on-create |
+| TerminateManagedOnly | `ec2:TerminateInstances` | instances tagged `spotlane-managed = true` | `Terminate`, reaper |
+| PassRunnerRole | `iam:PassRole` | runner role, `iam:PassedToService = ec2.amazonaws.com` | instance profile on launch |
+| ResolveRunnerImageParameters | `ssm:GetParameter`, `ssm:GetParameters` | `parameter/aws/service/*`, `parameter<RunnerImageParameterPrefix>*` | the server resolves parameter image references to AMI IDs with `GetParameter`; `GetParameters` covers `resolve:ssm:` pass-through when no SSM client is configured |
+
+`Secrets.Put` tries `PutSecretValue` first and calls `CreateSecret` only when the secret does not
+exist; every writable secret is created by the template, so `CreateSecret` is not granted. The
+wizard also lists the other CI providers' secret names as writable; writing those fails with
+`secret_write_failed` because the role cannot write them. `PutSecretValue` creates the first
+version of an empty secret
+([PutSecretValue](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_PutSecretValue.html)).
+The policy names secret ARNs (with their random six-character suffix) from `Ref`, not a wildcard.
+
+No `iam:CreateServiceLinkedRole`, no write access to anything outside the stack, no KMS (SSE-S3,
+SSE-SQS and the `aws/secretsmanager` key need no extra grants). If EBS encryption by default uses a
+customer managed key, grant the Spot service-linked role and the control plane role access to it.
+
+## Cost
+
+Prices: US East (N. Virginia) list prices from the pages below, December 2026. Some pricing tables
+did not render for automated reading; values marked * come from the page's worked examples or were
+not machine-verifiable and should be checked on the page.
+
+| Service | Price | Source |
+|---|---|---|
+| Lambda | $0.20 / 1M requests; arm64 $0.0000133334 / GB-s*; free tier 1M requests + 400,000 GB-s / month | https://aws.amazon.com/lambda/pricing/ |
+| SQS | first 1M requests / month free; standard $0.40 / 1M* ; each 64 KB chunk = 1 request | https://aws.amazon.com/sqs/pricing/ |
+| EventBridge Scheduler | 14M invocations / month free, then $1.00 / 1M | https://aws.amazon.com/eventbridge/pricing/ |
+| DynamoDB on-demand | $0.625 / 1M WRU*, $0.125 / 1M RRU*, 25 GB storage free | https://aws.amazon.com/dynamodb/pricing/on-demand/ |
+| Secrets Manager | $0.40 / secret / month, $0.05 / 10,000 API calls | https://aws.amazon.com/secrets-manager/pricing/ |
+| S3 Standard | GET $0.0004 / 1,000; PUT ~$0.005 / 1,000*; storage ~$0.023 / GB-month* | https://aws.amazon.com/s3/pricing/ |
+| Public IPv4 | $0.005 / hour per in-use address, no free tier | https://aws.amazon.com/vpc/pricing/ |
+| EBS gp3 | ~$0.08 / GB-month*, billed per second (60 s minimum) | https://aws.amazon.com/ebs/pricing/ |
+| SSM Parameter Store | Standard parameters, no charge* | https://aws.amazon.com/systems-manager/pricing/ |
+
+**Idle (no jobs), per month:**
+
+| Item | Volume | Cost |
+|---|---|---|
+| Secrets Manager | 6 secrets (4 generated + 2 CI); 7 with a confidential OIDC client | **$2.40** ($2.80) |
+| Scheduler ticks | 43,200 | $0 (free tier) |
+| Lambda tick invocations | 43,200 × ~0.3 s × 0.5 GB ≈ 6,500 GB-s | $0 within free tier (≈ $0.09 + $0.01 without) |
+| SQS polling by the event source | Lambda long-polls the queue continuously; polls are billed SQS requests ([launch post](https://aws.amazon.com/blogs/aws/aws-lambda-adds-amazon-simple-queue-service-to-supported-event-sources)). Assuming 5 pollers × 20 s long polls ≈ 650,000 requests | $0 within the 1M free requests (≈ $0.26 without) |
+| DynamoDB (tick queries), S3, logs | a few cents | < $0.10 |
+| **Total** | | **≈ $2.50 / month**, dominated by Secrets Manager |
+
+Authentication adds 2 secrets ($0.80 / month), 3 with a confidential OIDC client ($1.20). Auth
+secrets are read lazily: the admin token at most once a minute and session keys every 5 minutes per
+warm instance, only while UI or API requests arrive; that is a few cents at $0.05 per 10,000 calls.
+
+**Per 1,000 jobs** (10-minute jobs, `m7g.large`-class spot VM, 30 GB root volume), control plane
+plus per-VM overheads, excluding the VM's own hourly price (pass-through EC2 spot price):
+
+| Item | Assumption per job | Per 1,000 jobs |
+|---|---|---|
+| Lambda requests | ~40 (3 webhooks, bootstrap, 2 events, 20 heartbeats, 10 telemetry, ~4 queue messages) | 40,000 → $0.008 |
+| Lambda duration | 40 × 0.1 s × 0.5 GB = 2 GB-s | 2,000 GB-s → $0.03 |
+| DynamoDB | ~30 writes, ~60 reads | $0.02 + $0.01 |
+| S3 | ~10 telemetry PUTs + bootstrap put/get/delete | ~$0.06 |
+| SQS | ~10 requests | $0.004 |
+| Public IPv4 | 10 min | 167 h → **$0.83** |
+| EBS gp3 30 GB | 10 min | ~$0.55 |
+| **Total overhead** | | **≈ $1.50 per 1,000 jobs** (+ the EC2 instance-hours) |
+
+The control plane itself is about $0.13 per 1,000 jobs; the public IPv4 address and root volume
+of each runner dominate. Using existing subnets with a NAT gateway removes the IPv4 charge but a NAT
+gateway costs far more at low volume, so the template does not create one.
+
+## Upgrade and rollback
+
+- **New server version:** push the new image to your ECR, then update the stack with the new
+  `ServerImageUri` digest (`aws cloudformation deploy ... --parameter-overrides ServerImageUri=...`,
+  other parameters keep their values). CloudFormation updates the function's image in place. Messages and jobs are in DynamoDB/SQS, so nothing is lost.
+- **Rollback:** update the stack again with the previous digest. Keep at least the last two images
+  in ECR; Lambda periodically re-fetches the image and a function whose image was deleted fails.
+  A failed stack update rolls back automatically to the previous template and parameters.
+- **Template upgrades** that change the table's key schema or indexes would replace the table; the
+  `DeletionPolicy: Retain` keeps the old one, but the server would start empty. The table definition
+  is pinned to the server's `CreateTableInput` by `scripts/check-against-server.sh`.
+- Config-only changes (images, CI app ID, subnets, `Oidc*` parameters) rewrite the SSM parameter and change
+  `SPOTLANE_CONFIG_REVISION`, which makes Lambda start fresh execution environments.
+
+## Teardown
+
+1. Stop new jobs (remove the CI webhook or uninstall the app) and wait for running jobs to finish.
+2. Terminate leftover runners: `aws ec2 describe-instances --filters Name=tag-key,Values=spotlane-managed ...`
+   and terminate them (the tick does this while the stack exists).
+3. `aws cloudformation delete-stack --stack-name spotlane`.
+
+| Deleted | Retained (delete manually if unwanted) |
+|---|---|
+| Lambda, Function URL, permissions, event source mapping, schedule, queues (and their messages), SSM parameter, log group, IAM roles, VPC/subnets/IGW/SG, all secrets | DynamoDB table (job history), S3 bucket (telemetry; must be emptied before it can be deleted), `AWSServiceRoleForEC2Spot` if created here, your ECR images and AMIs |
+
+The secrets have fixed names (`<stack>/...`). If Secrets Manager keeps a deleted secret in its
+recovery window, re-creating a stack with the same name fails until the secret is restored or
+force-deleted (`aws secretsmanager delete-secret --secret-id <name> --force-delete-without-recovery`).
+The CloudFormation reference does not document which recovery window stack deletion uses.
+
+## Security notes
+
+- The Function URL is public by design (webhooks and agents). Every route authenticates itself:
+  CI webhooks by provider signature, agent calls by one-job token plus the EC2 instance identity
+  document, internal calls by the LWA pass-through check (and HMAC for queue messages). Lambda
+  `InvokeFunction` is public only via the URL (`lambda:InvokedViaFunctionUrl`).
+- Anyone can invoke the URL and run up Lambda requests; consider an account-level concurrency
+  alarm. Reserved concurrency is not set because new accounts may not have enough unreserved
+  concurrency.
+- `/api/v1` and the web UI require a session or the admin token. OIDC sign-in uses PKCE, `state`
+  and `nonce` and is restricted by the allow lists; see `internal/auth` in `spotlane-server`.
+  Every Function URL instance keeps its own admin-token rate-limit counters, so the token's entropy
+  is the real defence; rotate it after use.
+- Generated keys never appear in the template, parameters or outputs. CI secrets are entered
+  directly into Secrets Manager, never as stack parameters.
+- Runner VMs: IMDSv2 required (set by the server at launch), no inbound rules, an IAM role with no
+  permissions. Jobs on the VMs are untrusted CI code; keep the runner role empty unless needed.
+- The control plane can only terminate instances tagged `spotlane-managed=true` and can only
+  launch instances that carry that tag. Anyone who can tag your instances with it can get them
+  reaped; restrict `ec2:CreateTags` for that key in other policies if that matters.
+- S3 and SQS deny non-TLS access; the bucket blocks all public access and disables ACLs.
+
+## Validation
+
+```sh
+python3 -m venv "$TMPDIR/cfn" && "$TMPDIR/cfn/bin/pip" install cfn-lint
+"$TMPDIR/cfn/bin/cfn-lint" --regions us-east-1 eu-west-1 ap-south-1 us-west-1 -- deploy/aws/template.yaml
+go test ./deploy/aws/
+deploy/aws/scripts/check-against-server.sh
+```
+
+- `template_test.go` (public module, no private imports) parses the template, evaluates the
+  intrinsic functions with fake values, and checks: the table equals
+  `testdata/create-table-input.json`; `server.yaml` renders for each CI provider and network mode,
+  decodes with unknown fields rejected and stays under 4 KB; secret names match the server's; the
+  IAM action list; `WriteSecrets` names exactly session keys plus the enabled provider's secrets;
+  the OIDC template rules; the session-key generator yields base64 of at least 32 bytes; the tick payload is a pass-through event; queue settings.
+- `scripts/check-against-server.sh` needs a `spotlane-server` checkout next to this repo (or
+  `SPOTLANE_SERVER_DIR`). Without writing to it, it uses `go test -overlay` to dump
+  `CreateTableInput` as JSON and to run `app.LoadConfig` on every rendered config, then diffs the
+  dump against `testdata/create-table-input.json` (`-update` rewrites it).
+
+## References
+
+- Lambda Web Adapter: https://github.com/awslabs/aws-lambda-web-adapter (v1.1.0, `src/lib.rs`)
+- lambda_http pass-through: https://github.com/awslabs/aws-lambda-rust-runtime/tree/main/lambda-http/src
+- Function URL auth: https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html
+- Container images for Lambda: https://docs.aws.amazon.com/lambda/latest/dg/images-create.html
+- SQS event source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html
+- Partial batch responses: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html
+- Scheduler templated targets: https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html
+- Scheduler context attributes: https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-schedule-context-attributes.html
+- Spot service-linked role: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/service-linked-roles-spot-instance-requests.html
+- SSM parameters as AMI IDs: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-systems-manager-parameter-to-find-AMI.html
+- Quick-create links: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-create-stacks-quick-create-links.html
+- Secrets Manager secret (CloudFormation), `Ref` returns the ARN, empty secrets: https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-secretsmanager-secret.html
+- GenerateSecretString (`ExcludePunctuation`, `IncludeSpace`): https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-secretsmanager-secret-generatesecretstring.html
+- Template rules (`Fn::And`, `Fn::Not`, `Fn::Equals`): https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/rules-section-structure.html
+- Secrets Manager actions and resource types: https://docs.aws.amazon.com/service-authorization/latest/reference/list_awssecretsmanager.html
+- PutSecretValue: https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_PutSecretValue.html
+- Secrets Manager pricing: https://aws.amazon.com/secrets-manager/pricing/

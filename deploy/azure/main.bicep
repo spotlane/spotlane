@@ -1,0 +1,310 @@
+targetScope = 'subscription'
+
+@description('Region for the control plane (Container Apps, Cosmos DB, Storage, Key Vault).')
+param location string = deployment().location
+
+@description('Region runner VMs are launched in. Must match the runner VNet created here.')
+param runnerLocation string = location
+
+@minLength(3)
+@maxLength(11)
+@description('Short lowercase prefix for resource names.')
+param prefix string = 'spotlane'
+
+@description('Resource group for the control plane.')
+param controlPlaneResourceGroupName string = '${prefix}-control-plane'
+
+@description('Resource group runner VMs, NICs and disks are created in.')
+param runnerResourceGroupName string = '${prefix}-runners'
+
+@description('spotlane-server container image, e.g. registry.example.com/spotlane/spotlane-server:1.2.3 (pin a digest in production).')
+param serverImage string
+
+@description('Registry login server for a private image. Empty for anonymous pulls.')
+param registryServer string = ''
+
+@description('Registry username (with registryPassword). Ignored when registryServer is empty.')
+param registryUsername string = ''
+
+@secure()
+@description('Registry password or token. Ignored when registryServer is empty.')
+param registryPassword string = ''
+
+@description('Public origin of the control plane (https://host, no path, no trailing slash). Empty = the Container App default FQDN.')
+param controlPlaneUrl string = ''
+
+@description('OpenID Connect issuer URL for web sign-in, exactly as the provider\'s discovery document states it. Empty = admin token only.')
+param oidcIssuer string = ''
+
+@description('OIDC client id. Required with oidcIssuer.')
+param oidcClientId string = ''
+
+@description('true: confidential client, the server reads auth/oidc-client-secret. false: public client (PKCE only).')
+param oidcConfidentialClient bool = false
+
+@secure()
+@description('OIDC client secret (confidential clients). Empty keeps the stored value (placeholder on first deploy with keyMode=script).')
+param oidcClientSecret string = ''
+
+@description('Email addresses allowed to sign in with OIDC.')
+param oidcAllowedEmails array = []
+
+@description('Email domains allowed to sign in with OIDC (exact match).')
+param oidcAllowedDomains array = []
+
+@description('Values of the groups claim allowed to sign in with OIDC.')
+param oidcAllowedGroups array = []
+
+@description('Default org id used by the scheduler (scheduler.defaultOrg).')
+param defaultOrg string = 'default'
+
+@description('GitHub App id. 0 disables GitHub.')
+param githubAppId int = 0
+
+@description('GitHub App client id (optional).')
+param githubClientId string = ''
+
+@description('GitLab base URL, e.g. https://gitlab.example.com. Empty disables GitLab.')
+param gitlabBaseUrl string = ''
+
+@description('Enable Buildkite.')
+param buildkiteEnabled bool = false
+
+@secure()
+@description('GitHub App private key PEM. Empty keeps the stored value (placeholder on first deploy).')
+param githubPrivateKey string = ''
+
+@secure()
+@description('GitHub webhook secret. Empty keeps the stored value.')
+param githubWebhookSecret string = ''
+
+@secure()
+@description('GitLab API token. Empty keeps the stored value.')
+param gitlabApiToken string = ''
+
+@secure()
+@description('GitLab webhook secret or signing token (whsec_...). Empty keeps the stored value.')
+param gitlabWebhookSecret string = ''
+
+@secure()
+@description('Buildkite webhook token. Empty keeps the stored value.')
+param buildkiteWebhookSecret string = ''
+
+@secure()
+@description('Buildkite agent token. Empty keeps the stored value.')
+param buildkiteAgentToken string = ''
+
+@secure()
+@description('Optional Buildkite REST API token with read_build_logs, used only to read job logs for failure triage. Empty keeps the stored value.')
+param buildkiteApiToken string = ''
+
+@allowed([
+  'script'
+  'provided'
+])
+@description('script: a deployment script creates token-key and internal-key from /dev/urandom only if absent. provided: pass tokenKey and internalKey.')
+param keyMode string = 'script'
+
+@secure()
+@description('keyMode=provided only: token-key, at least 32 bytes (e.g. openssl rand -base64 48).')
+param tokenKey string = ''
+
+@secure()
+@description('keyMode=provided only: internal-key, at least 32 bytes.')
+param internalKey string = ''
+
+@secure()
+@description('keyMode=provided only: admin token, 32 to 512 characters (e.g. openssl rand -base64 48). Empty keeps the stored value; required on the first deployment.')
+param adminToken string = ''
+
+@secure()
+@description('keyMode=provided only: session key, base64 of at least 32 bytes (e.g. openssl rand -base64 48). Empty keeps the stored value; required on the first deployment.')
+param sessionKey string = ''
+
+@description('Changes on every deployment so the key/placeholder script re-runs (it is idempotent).')
+param scriptRunTag string = utcNow()
+
+@description('Object id of a user or group granted Key Vault Secrets Officer to set CI secrets. Empty = none.')
+param adminPrincipalId string = ''
+
+@allowed([
+  'User'
+  'Group'
+  'ServicePrincipal'
+])
+param adminPrincipalType string = 'User'
+
+@description('SSH public key for the runner admin account (password auth is disabled; runners have no inbound access).')
+param runnerSshPublicKey string
+
+@description('Runner image reference for x64 jobs (Publisher:Offer:Sku:Version or a gallery image id). Must contain /usr/local/bin/spotlane.')
+param runnerImageX64 string = ''
+
+@description('Runner image reference for arm64 jobs.')
+param runnerImageArm64 string = ''
+
+@allowed([
+  'StandardSSD_LRS'
+  'Standard_LRS'
+  'Premium_LRS'
+])
+param runnerOsDiskType string = 'StandardSSD_LRS'
+
+@allowed([
+  'default'
+  'natGateway'
+])
+@description('default: subnet keeps default outbound access ($0, implicit, Microsoft-owned IP). natGateway: explicit NAT gateway (hourly + per-GB charges).')
+param runnerOutbound string = 'default'
+
+param runnerVnetAddressPrefix string = '10.80.0.0/16'
+
+param runnerSubnetAddressPrefix string = '10.80.0.0/20'
+
+@description('PEM bundle of the Azure intermediate CAs used to verify IMDS attested data (identity.azureCAFile). Empty = not configured.')
+param azureCaPem string = ''
+
+@minValue(1)
+@maxValue(30)
+param maxReplicas int = 5
+
+@description('Messages per replica for the azure-queue scale rule.')
+param queueLengthPerReplica int = 20
+
+@description('Deploy the per-minute tick job. Requires a server image that implements `spotlane-server tick` (see README).')
+param enableTickJob bool = true
+
+@description('Send container logs to a Log Analytics workspace.')
+param enableLogs bool = true
+
+var suffix = take(uniqueString(subscription().id, controlPlaneResourceGroupName), 8)
+
+resource cpRg 'Microsoft.Resources/resourceGroups@2024-03-01' = {
+  name: controlPlaneResourceGroupName
+  location: location
+}
+
+resource runnerRg 'Microsoft.Resources/resourceGroups@2024-03-01' = {
+  name: runnerResourceGroupName
+  location: runnerLocation
+}
+
+resource computeReaderRole 'Microsoft.Authorization/roleDefinitions@2022-04-01' = {
+  name: guid(subscription().id, 'spotlane-compute-reader', controlPlaneResourceGroupName)
+  properties: {
+    roleName: 'Spotlane compute reader (${controlPlaneResourceGroupName})'
+    description: 'Lists VM SKUs and polls Compute/Network async operations for Spotlane.'
+    type: 'CustomRole'
+    assignableScopes: [
+      subscription().id
+    ]
+    permissions: [
+      {
+        actions: [
+          'Microsoft.Compute/skus/read'
+          'Microsoft.Compute/locations/operations/read'
+          'Microsoft.Compute/locations/diskOperations/read'
+          'Microsoft.Network/locations/operations/read'
+          'Microsoft.Network/locations/operationResults/read'
+        ]
+        notActions: []
+        dataActions: []
+        notDataActions: []
+      }
+    ]
+  }
+}
+
+module runners 'modules/runners.bicep' = {
+  name: 'spotlane-runners'
+  scope: runnerRg
+  params: {
+    location: runnerLocation
+    prefix: prefix
+    outbound: runnerOutbound
+    vnetAddressPrefix: runnerVnetAddressPrefix
+    subnetAddressPrefix: runnerSubnetAddressPrefix
+  }
+}
+
+module controlPlane 'modules/controlplane.bicep' = {
+  name: 'spotlane-control-plane'
+  scope: cpRg
+  params: {
+    location: location
+    prefix: prefix
+    suffix: suffix
+    serverImage: serverImage
+    registryServer: registryServer
+    registryUsername: registryUsername
+    registryPassword: registryPassword
+    controlPlaneUrl: controlPlaneUrl
+    oidcIssuer: oidcIssuer
+    oidcClientId: oidcClientId
+    oidcConfidentialClient: oidcConfidentialClient
+    oidcClientSecret: oidcClientSecret
+    oidcAllowedEmails: oidcAllowedEmails
+    oidcAllowedDomains: oidcAllowedDomains
+    oidcAllowedGroups: oidcAllowedGroups
+    defaultOrg: defaultOrg
+    githubAppId: githubAppId
+    githubClientId: githubClientId
+    gitlabBaseUrl: gitlabBaseUrl
+    buildkiteEnabled: buildkiteEnabled
+    githubPrivateKey: githubPrivateKey
+    githubWebhookSecret: githubWebhookSecret
+    gitlabApiToken: gitlabApiToken
+    gitlabWebhookSecret: gitlabWebhookSecret
+    buildkiteWebhookSecret: buildkiteWebhookSecret
+    buildkiteAgentToken: buildkiteAgentToken
+    buildkiteApiToken: buildkiteApiToken
+    keyMode: keyMode
+    tokenKey: tokenKey
+    internalKey: internalKey
+    adminToken: adminToken
+    sessionKey: sessionKey
+    scriptRunTag: scriptRunTag
+    adminPrincipalId: adminPrincipalId
+    adminPrincipalType: adminPrincipalType
+    runnerLocation: runnerLocation
+    runnerResourceGroupName: runnerRg.name
+    runnerSubnetId: runners.outputs.subnetId
+    runnerSshPublicKey: runnerSshPublicKey
+    runnerImageX64: runnerImageX64
+    runnerImageArm64: runnerImageArm64
+    runnerOsDiskType: runnerOsDiskType
+    azureCaPem: azureCaPem
+    maxReplicas: maxReplicas
+    queueLengthPerReplica: queueLengthPerReplica
+    enableTickJob: enableTickJob
+    enableLogs: enableLogs
+  }
+}
+
+module runnerRbac 'modules/runner-rbac.bicep' = {
+  name: 'spotlane-runner-rbac'
+  scope: runnerRg
+  params: {
+    principalId: controlPlane.outputs.serverPrincipalId
+    roleNameSuffix: controlPlaneResourceGroupName
+  }
+}
+
+resource computeReaderAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(subscription().id, computeReaderRole.id, controlPlaneResourceGroupName)
+  properties: {
+    roleDefinitionId: computeReaderRole.id
+    principalId: controlPlane.outputs.serverPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+output controlPlaneUrl string = controlPlane.outputs.controlPlaneUrl
+output githubWebhookUrl string = '${controlPlane.outputs.controlPlaneUrl}/webhooks/github'
+output keyVaultName string = controlPlane.outputs.keyVaultName
+output adminTokenSecretName string = controlPlane.outputs.adminTokenSecretName
+output oidcRedirectUri string = controlPlane.outputs.oidcRedirectUri
+output containerAppName string = controlPlane.outputs.containerAppName
+output controlPlaneResourceGroup string = cpRg.name
+output runnerResourceGroup string = runnerRg.name
+output serverIdentityPrincipalId string = controlPlane.outputs.serverPrincipalId

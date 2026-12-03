@@ -1,0 +1,833 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Spotlane self-hosted control plane for AWS. Serverless (Lambda + Function URL, DynamoDB
+  on-demand, SQS, EventBridge Scheduler, S3, Secrets Manager); scales to near zero when idle.
+  Runner VMs are launched one per CI job by the control plane.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: Control plane }
+        Parameters: [ServerImageUri, LambdaMemoryMB, QueueBatchSize, QueueMaxConcurrency, LogRetentionDays, TelemetryRetentionDays]
+      - Label: { default: CI provider }
+        Parameters: [CIProvider, GitHubAppId, GitLabBaseUrl]
+      - Label: { default: "Sign-in (OIDC, optional)" }
+        Parameters: [OidcIssuer, OidcClientId, OidcConfidentialClient, OidcAllowedEmails, OidcAllowedDomains, OidcAllowedGroups]
+      - Label: { default: Runner VMs }
+        Parameters: [RunnerImageArm64, RunnerImageX64, RunnerImageParameterPrefix, PricingRegion, CreateSpotServiceLinkedRole]
+      - Label: { default: Runner network }
+        Parameters: [ExistingSubnetMap, ExistingSecurityGroupIds, VpcCidr, AvailabilityZoneCount]
+    ParameterLabels:
+      ServerImageUri: { default: "Server image URI (private ECR, this Region)" }
+      ExistingSubnetMap: { default: "Existing subnets (az=subnet-id,...); empty creates a VPC" }
+      OidcIssuer: { default: "OIDC issuer URL; empty means admin token only" }
+
+Parameters:
+  ServerImageUri:
+    Type: String
+    Description: spotlane-server arm64 container image in a private Amazon ECR repository in this Region, by tag or digest (digest recommended).
+    AllowedPattern: '^[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/[a-z0-9._/-]+(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$'
+  LambdaMemoryMB:
+    Type: Number
+    Default: 512
+    MinValue: 256
+    MaxValue: 4096
+  QueueBatchSize:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    MaxValue: 10
+    Description: SQS messages per invocation. The server processes a batch concurrently and reports per-message failures.
+  QueueMaxConcurrency:
+    Type: Number
+    Default: 10
+    MinValue: 2
+    MaxValue: 1000
+    Description: Maximum concurrent invocations the SQS event source may start.
+  LogRetentionDays:
+    Type: Number
+    Default: 14
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 180, 365]
+  TelemetryRetentionDays:
+    Type: Number
+    Default: 30
+    MinValue: 1
+  CIProvider:
+    Type: String
+    Default: github
+    AllowedValues: [github, gitlab, buildkite]
+  GitHubAppId:
+    Type: Number
+    Default: 0
+    Description: GitHub App ID (required when CIProvider is github).
+  GitLabBaseUrl:
+    Type: String
+    Default: https://gitlab.com
+    AllowedPattern: '^https://[^\s''"]+$'
+  OidcIssuer:
+    Type: String
+    Default: ""
+    Description: OpenID Connect issuer URL for web sign-in, exactly as the provider's discovery document states it. Empty disables OIDC (the admin token still works).
+    AllowedPattern: '^$|^https://[^\s"\\?#]+$'
+  OidcClientId:
+    Type: String
+    Default: ""
+    Description: OIDC client ID (required with OidcIssuer).
+    AllowedPattern: '^$|^[^\s"\\]+$'
+  OidcConfidentialClient:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: true creates the <stack>/auth/oidc-client-secret placeholder for a confidential client; false uses a public client (PKCE only).
+  OidcAllowedEmails:
+    Type: String
+    Default: ""
+    Description: Comma-separated email addresses allowed to sign in (no spaces).
+    AllowedPattern: '^$|^[^\s,"\\]+(,[^\s,"\\]+)*$'
+  OidcAllowedDomains:
+    Type: String
+    Default: ""
+    Description: Comma-separated email domains allowed to sign in, exact match (no spaces).
+    AllowedPattern: '^$|^[^\s,"\\@]+(,[^\s,"\\@]+)*$'
+  OidcAllowedGroups:
+    Type: String
+    Default: ""
+    Description: Comma-separated values of the groups claim allowed to sign in (case-sensitive, no spaces around commas).
+    AllowedPattern: '^$|^[^\s,"\\]([^,"\\]*[^\s,"\\])?(,[^\s,"\\]([^,"\\]*[^\s,"\\])?)*$'
+  RunnerImageArm64:
+    Type: String
+    Description: Runner image for arm64 jobs, an AMI ID (ami-...) or a Systems Manager parameter name that resolves to one.
+    AllowedPattern: '^(ami-[0-9a-f]{8,17}|resolve:ssm:[A-Za-z0-9_.\-/:]+|/[A-Za-z0-9_.\-/:]+)$'
+  RunnerImageX64:
+    Type: String
+    Default: ""
+    Description: Runner image for x64 jobs (optional), same format as RunnerImageArm64.
+    AllowedPattern: '^$|^(ami-[0-9a-f]{8,17}|resolve:ssm:[A-Za-z0-9_.\-/:]+|/[A-Za-z0-9_.\-/:]+)$'
+  RunnerImageParameterPrefix:
+    Type: String
+    Default: /spotlane/
+    Description: Systems Manager parameter path prefix the control plane may resolve runner images from (in addition to public /aws/service/ parameters).
+    AllowedPattern: '^/[A-Za-z0-9_.\-/]*$'
+  PricingRegion:
+    Type: String
+    Default: us-east-1
+    AllowedValues: [us-east-1, eu-central-1, ap-south-1]
+    Description: Price List Query API endpoint Region.
+  CreateSpotServiceLinkedRole:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Create AWSServiceRoleForEC2Spot. Set true only if the account has never launched a Spot Instance (creation fails if the role exists).
+  ExistingSubnetMap:
+    Type: String
+    Default: ""
+    Description: Use existing subnets for runner VMs, as availability-zone=subnet-id pairs separated by commas. Empty creates a VPC with public subnets and no NAT gateway.
+    AllowedPattern: '^$|^[a-z0-9-]+=subnet-[0-9a-f]+(,[a-z0-9-]+=subnet-[0-9a-f]+)*$'
+  ExistingSecurityGroupIds:
+    Type: CommaDelimitedList
+    Default: ""
+    Description: Security groups for runner VMs when ExistingSubnetMap is set. Empty uses the VPC default security group.
+  VpcCidr:
+    Type: String
+    Default: 10.42.0.0/16
+    AllowedPattern: '^(\d{1,3}\.){3}\d{1,3}/(1[6-9]|2[0-2])$'
+  AvailabilityZoneCount:
+    Type: String
+    Default: "3"
+    AllowedValues: ["2", "3"]
+
+Rules:
+  OidcComplete:
+    RuleCondition: !Not [!Equals [!Ref OidcIssuer, ""]]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref OidcClientId, ""]]
+        AssertDescription: OidcClientId is required when OidcIssuer is set.
+      - Assert: !Not [!And [!Equals [!Ref OidcAllowedEmails, ""], !Equals [!Ref OidcAllowedDomains, ""], !Equals [!Ref OidcAllowedGroups, ""]]]
+        AssertDescription: Set at least one of OidcAllowedEmails, OidcAllowedDomains or OidcAllowedGroups when OidcIssuer is set.
+
+Conditions:
+  CreateNetwork: !Equals [!Ref ExistingSubnetMap, ""]
+  ThreeAZs: !And [!Condition CreateNetwork, !Equals [!Ref AvailabilityZoneCount, "3"]]
+  HasExistingSGs: !Not [!Equals [!Join ["", !Ref ExistingSecurityGroupIds], ""]]
+  HasX64Image: !Not [!Equals [!Ref RunnerImageX64, ""]]
+  UseGitHub: !Equals [!Ref CIProvider, github]
+  UseGitLab: !Equals [!Ref CIProvider, gitlab]
+  UseBuildkite: !Equals [!Ref CIProvider, buildkite]
+  CreateSpotSLR: !Equals [!Ref CreateSpotServiceLinkedRole, "true"]
+  HasOIDC: !Not [!Equals [!Ref OidcIssuer, ""]]
+  HasOIDCClientSecret: !And [!Condition HasOIDC, !Equals [!Ref OidcConfidentialClient, "true"]]
+  HasAllowedEmails: !Not [!Equals [!Ref OidcAllowedEmails, ""]]
+  HasAllowedDomains: !Not [!Equals [!Ref OidcAllowedDomains, ""]]
+  HasAllowedGroups: !Not [!Equals [!Ref OidcAllowedGroups, ""]]
+
+Resources:
+  Table:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+        - { AttributeName: gsi1pk, AttributeType: S }
+        - { AttributeName: gsi1sk, AttributeType: S }
+        - { AttributeName: gsi2pk, AttributeType: S }
+        - { AttributeName: gsi2sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: byOrgState
+          KeySchema:
+            - { AttributeName: gsi1pk, KeyType: HASH }
+            - { AttributeName: gsi1sk, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+        - IndexName: byState
+          KeySchema:
+            - { AttributeName: gsi2pk, KeyType: HASH }
+            - { AttributeName: gsi2sk, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  Queue:
+    Type: AWS::SQS::Queue
+    Properties:
+      DelaySeconds: 0
+      VisibilityTimeout: 360
+      MessageRetentionPeriod: 345600
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt DeadLetterQueue.Arn
+        maxReceiveCount: 5
+
+  QueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref Queue, !Ref DeadLetterQueue]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "sqs:*"
+            Resource: [!GetAtt Queue.Arn, !GetAtt DeadLetterQueue.Arn]
+            Condition: { Bool: { "aws:SecureTransport": "false" } }
+
+  Bucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      LifecycleConfiguration:
+        Rules:
+          - Id: telemetry
+            Status: Enabled
+            Prefix: telemetry/
+            ExpirationInDays: !Ref TelemetryRetentionDays
+          - Id: bootstrap
+            Status: Enabled
+            Prefix: bootstrap/
+            ExpirationInDays: 7
+          - Id: abort-multipart
+            Status: Enabled
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 }
+
+  BucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Bucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource: [!GetAtt Bucket.Arn, !Sub "${Bucket.Arn}/*"]
+            Condition: { Bool: { "aws:SecureTransport": "false" } }
+
+  TokenKeySecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "${AWS::StackName}/token-key"
+      Description: HMAC key for one-job agent tokens (generated at deploy time).
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+        IncludeSpace: false
+
+  InternalKeySecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "${AWS::StackName}/internal-key"
+      Description: HMAC key for internal queue/tick signatures (generated at deploy time).
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+        IncludeSpace: false
+
+  AdminTokenSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "${AWS::StackName}/auth/admin-token"
+      Description: Break-glass admin token for the web UI and /api/v1 (generated at deploy time).
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+        IncludeSpace: false
+
+  SessionKeysSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "${AWS::StackName}/auth/session-keys"
+      Description: Session cookie keys, one base64 key per line; 64 alphanumeric characters decode as base64 to 48 bytes (generated at deploy time, rotated by the server).
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+        IncludeSpace: false
+
+  OidcClientSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: HasOIDCClientSecret
+    Properties:
+      Name: !Sub "${AWS::StackName}/auth/oidc-client-secret"
+      Description: OIDC client secret. Empty until you put a value.
+
+  GitHubPrivateKeySecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: UseGitHub
+    Properties:
+      Name: !Sub "${AWS::StackName}/github/private-key"
+      Description: GitHub App private key (PEM). Empty until you put a value.
+
+  GitHubWebhookSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: UseGitHub
+    Properties:
+      Name: !Sub "${AWS::StackName}/github/webhook-secret"
+      Description: GitHub App webhook secret. Empty until you put a value.
+
+  GitLabApiTokenSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: UseGitLab
+    Properties:
+      Name: !Sub "${AWS::StackName}/gitlab/api-token"
+      Description: GitLab API token. Empty until you put a value.
+
+  GitLabWebhookSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: UseGitLab
+    Properties:
+      Name: !Sub "${AWS::StackName}/gitlab/webhook-secret"
+      Description: GitLab webhook secret or signing token. Empty until you put a value.
+
+  BuildkiteWebhookSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: UseBuildkite
+    Properties:
+      Name: !Sub "${AWS::StackName}/buildkite/webhook-secret"
+      Description: Buildkite webhook token. Empty until you put a value.
+
+  BuildkiteAgentTokenSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: UseBuildkite
+    Properties:
+      Name: !Sub "${AWS::StackName}/buildkite/agent-token"
+      Description: Buildkite agent token. Empty until you put a value.
+
+  BuildkiteApiTokenSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: UseBuildkite
+    Properties:
+      Name: !Sub "${AWS::StackName}/buildkite/api-token"
+      Description: Optional Buildkite REST API token with read_build_logs, for failure triage logs. Empty until you put a value.
+
+  Vpc:
+    Type: AWS::EC2::VPC
+    Condition: CreateNetwork
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-runners" }]
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Condition: CreateNetwork
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Condition: CreateNetwork
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Condition: CreateNetwork
+    Properties:
+      VpcId: !Ref Vpc
+
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    Condition: CreateNetwork
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  Subnet0:
+    Type: AWS::EC2::Subnet
+    Condition: CreateNetwork
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      CidrBlock: !Select [0, !Cidr [!Ref VpcCidr, 3, 12]]
+      MapPublicIpOnLaunch: true
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-runners-0" }]
+
+  Subnet1:
+    Type: AWS::EC2::Subnet
+    Condition: CreateNetwork
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      CidrBlock: !Select [1, !Cidr [!Ref VpcCidr, 3, 12]]
+      MapPublicIpOnLaunch: true
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-runners-1" }]
+
+  Subnet2:
+    Type: AWS::EC2::Subnet
+    Condition: ThreeAZs
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [2, !GetAZs ""]
+      CidrBlock: !Select [2, !Cidr [!Ref VpcCidr, 3, 12]]
+      MapPublicIpOnLaunch: true
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-runners-2" }]
+
+  Subnet0Routes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreateNetwork
+    Properties: { SubnetId: !Ref Subnet0, RouteTableId: !Ref PublicRouteTable }
+
+  Subnet1Routes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreateNetwork
+    Properties: { SubnetId: !Ref Subnet1, RouteTableId: !Ref PublicRouteTable }
+
+  Subnet2Routes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: ThreeAZs
+    Properties: { SubnetId: !Ref Subnet2, RouteTableId: !Ref PublicRouteTable }
+
+  RunnerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: CreateNetwork
+    Properties:
+      GroupDescription: Spotlane runner VMs (egress only)
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - { IpProtocol: "-1", CidrIp: 0.0.0.0/0, Description: "CI provider, control plane and package registries" }
+
+  RunnerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Spotlane runner VMs. No permissions by default; attach policies your CI jobs need.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+
+  RunnerInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref RunnerRole]
+
+  SpotServiceLinkedRole:
+    Type: AWS::IAM::ServiceLinkedRole
+    Condition: CreateSpotSLR
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      AWSServiceName: spot.amazonaws.com
+
+  ServerConfig:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${AWS::StackName}/server.yaml"
+      Type: String
+      Tier: Standard
+      Description: spotlane-server server.yaml (no secrets; secrets live in Secrets Manager)
+      Value: !Sub
+        - |
+          controlPlaneURL: https://${UrlHost}
+          platform:
+            kind: aws
+            aws:
+              region: ${AWS::Region}
+              tableName: ${Table}
+              queueURL: ${Queue}
+              bucket: ${Bucket}
+              secretPrefix: ${AWS::StackName}/
+          clouds:
+            aws:
+              regions: [${AWS::Region}]
+              pricingRegion: ${PricingRegion}
+              instanceProfile: ${RunnerInstanceProfile}
+              network:
+                ${AWS::Region}:
+                  subnets: {${Subnets}}
+                  securityGroupIds: [${SecurityGroups}]
+          ci:
+            ${CIBlock}
+          identity:
+            awsAccountIDs: ["${AWS::AccountId}"]
+          auth:
+            adminTokenSecretName: auth/admin-token
+            sessionKeySecretName: auth/session-keys
+          ${OIDCBlock}
+          images:
+            ubuntu24-full-arm64:
+              aws: "${RunnerImageArm64}"
+          ${X64Image}
+        - UrlHost: !Select [2, !Split ["/", !GetAtt FunctionUrl.FunctionUrl]]
+          Subnets: !If
+            - CreateNetwork
+            - !If
+              - ThreeAZs
+              - !Sub "${Subnet0.AvailabilityZone}: ${Subnet0}, ${Subnet1.AvailabilityZone}: ${Subnet1}, ${Subnet2.AvailabilityZone}: ${Subnet2}"
+              - !Sub "${Subnet0.AvailabilityZone}: ${Subnet0}, ${Subnet1.AvailabilityZone}: ${Subnet1}"
+            - !Join [", ", !Split [",", !Join [": ", !Split ["=", !Ref ExistingSubnetMap]]]]
+          SecurityGroups: !If
+            - CreateNetwork
+            - !Ref RunnerSecurityGroup
+            - !If [HasExistingSGs, !Join [", ", !Ref ExistingSecurityGroupIds], ""]
+          CIBlock: !If
+            - UseGitHub
+            - !Sub "github: {appID: ${GitHubAppId}}"
+            - !If
+              - UseGitLab
+              - !Sub "gitlab: {baseURL: \"${GitLabBaseUrl}\"}"
+              - "buildkite: {}"
+          X64Image: !If
+            - HasX64Image
+            - !Sub "  ubuntu24-full-x64:\n    aws: \"${RunnerImageX64}\""
+            - ""
+          OIDCBlock: !If
+            - HasOIDC
+            - !Join
+              - "\n"
+              - - !Sub "  issuer: \"${OidcIssuer}\""
+                - !Sub "  clientID: \"${OidcClientId}\""
+                - !If [HasOIDCClientSecret, "  clientSecretName: auth/oidc-client-secret", ""]
+                - !If [HasAllowedEmails, !Sub ["  allowedEmails: [\"${L}\"]", { L: !Join ["\", \"", !Split [",", !Ref OidcAllowedEmails]] }], ""]
+                - !If [HasAllowedDomains, !Sub ["  allowedDomains: [\"${L}\"]", { L: !Join ["\", \"", !Split [",", !Ref OidcAllowedDomains]] }], ""]
+                - !If [HasAllowedGroups, !Sub ["  allowedGroups: [\"${L}\"]", { L: !Join ["\", \"", !Split [",", !Ref OidcAllowedGroups]] }], ""]
+            - ""
+
+  ServerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-server"
+      RetentionInDays: !Ref LogRetentionDays
+
+  ServerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Spotlane control plane (Lambda execution role)
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref "AWS::AccountId" }
+      Policies:
+        - PolicyName: platform
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub "${ServerLogGroup.Arn}:*"
+              - Sid: PullServerImage
+                Effect: Allow
+                Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:ecr:${AWS::Region}:${Account}:repository/${Repo}"
+                  - Account: !Select [0, !Split [".", !Ref ServerImageUri]]
+                    Repo: !Select [0, !Split ["@", !Select [0, !Split [":", !Select [1, !Split ["amazonaws.com/", !Ref ServerImageUri]]]]]]
+              - Sid: ReadConfig
+                Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/server.yaml"
+              - Sid: Store
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:Query]
+                Resource: [!GetAtt Table.Arn, !Sub "${Table.Arn}/index/*"]
+              - Sid: Enqueue
+                Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt Queue.Arn
+              - Sid: ConsumeQueue
+                Effect: Allow
+                Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes]
+                Resource: !GetAtt Queue.Arn
+              - Sid: Secrets
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/*"
+              - Sid: WriteSecrets
+                Effect: Allow
+                Action: secretsmanager:PutSecretValue
+                Resource: !If
+                  - UseGitHub
+                  - [!Ref SessionKeysSecret, !Ref GitHubPrivateKeySecret, !Ref GitHubWebhookSecret]
+                  - !If
+                    - UseGitLab
+                    - [!Ref SessionKeysSecret, !Ref GitLabApiTokenSecret, !Ref GitLabWebhookSecret]
+                    - [!Ref SessionKeysSecret, !Ref BuildkiteWebhookSecret, !Ref BuildkiteAgentTokenSecret, !Ref BuildkiteApiTokenSecret]
+              - Sid: BlobObjects
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub "${Bucket.Arn}/*"
+              - Sid: BlobList
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt Bucket.Arn
+        - PolicyName: ec2-runners
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Discover
+                Effect: Allow
+                Action: [ec2:DescribeInstanceTypes, ec2:DescribeSpotPriceHistory, ec2:DescribeImages, ec2:DescribeInstances, pricing:GetProducts]
+                Resource: "*"
+              - Sid: LaunchTaggedOnly
+                Effect: Allow
+                Action: ec2:RunInstances
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+                Condition:
+                  StringEquals: { "aws:RequestTag/spotlane-managed": "true" }
+              - Sid: LaunchSupportingResources
+                Effect: Allow
+                Action: ec2:RunInstances
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}::image/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:image/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:spot-instances-request/*"
+              - Sid: TagOnLaunch
+                Effect: Allow
+                Action: ec2:CreateTags
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:spot-instances-request/*"
+                Condition:
+                  StringEquals: { "ec2:CreateAction": RunInstances }
+              - Sid: TerminateManagedOnly
+                Effect: Allow
+                Action: ec2:TerminateInstances
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                Condition:
+                  StringEquals: { "aws:ResourceTag/spotlane-managed": "true" }
+              - Sid: PassRunnerRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt RunnerRole.Arn
+                Condition:
+                  StringEquals: { "iam:PassedToService": ec2.amazonaws.com }
+              - Sid: ResolveRunnerImageParameters
+                Effect: Allow
+                Action: [ssm:GetParameter, ssm:GetParameters]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}::parameter/aws/service/*"
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RunnerImageParameterPrefix}*"
+
+  ServerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-server"
+      Description: Spotlane control plane (spotlane-server behind Lambda Web Adapter)
+      PackageType: Image
+      Code: { ImageUri: !Ref ServerImageUri }
+      Architectures: [arm64]
+      MemorySize: !Ref LambdaMemoryMB
+      Timeout: 60
+      Role: !GetAtt ServerRole.Arn
+      LoggingConfig: { LogGroup: !Ref ServerLogGroup }
+      Environment:
+        Variables:
+          AWS_LWA_PORT: "8080"
+          AWS_LWA_READINESS_CHECK_PATH: /healthz
+          AWS_LWA_PASS_THROUGH_PATH: /internal/v1/aws/events
+          AWS_LWA_INVOKE_MODE: buffered
+          SPOTLANE_ADDR: "127.0.0.1:8080"
+          SPOTLANE_SERVER_CONFIG_SSM_PARAMETER: !Sub "/${AWS::StackName}/server.yaml"
+          SPOTLANE_AWS_QUEUE_ARN: !GetAtt Queue.Arn
+          SPOTLANE_AWS_TICK_SCHEDULE_ARN: !Sub "arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/${AWS::StackName}-tick"
+          SPOTLANE_CONFIG_REVISION: !Join
+            - "|"
+            - - !Ref CIProvider
+              - !Ref GitHubAppId
+              - !Ref GitLabBaseUrl
+              - !Ref RunnerImageArm64
+              - !Ref RunnerImageX64
+              - !Ref ExistingSubnetMap
+              - !Join [",", !Ref ExistingSecurityGroupIds]
+              - !Ref PricingRegion
+              - !Ref AvailabilityZoneCount
+              - !Ref VpcCidr
+              - !Ref OidcIssuer
+              - !Ref OidcClientId
+              - !Ref OidcConfidentialClient
+              - !Ref OidcAllowedEmails
+              - !Ref OidcAllowedDomains
+              - !Ref OidcAllowedGroups
+
+  ServerAsyncConfig:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref ServerFunction
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 0
+      MaximumEventAgeInSeconds: 60
+
+  FunctionUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !GetAtt ServerFunction.Arn
+      AuthType: NONE
+      InvokeMode: BUFFERED
+
+  FunctionUrlPublicInvokeUrl:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ServerFunction
+      Action: lambda:InvokeFunctionUrl
+      Principal: "*"
+      FunctionUrlAuthType: NONE
+
+  FunctionUrlPublicInvokeFunction:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ServerFunction
+      Action: lambda:InvokeFunction
+      Principal: "*"
+      InvokedViaFunctionUrl: true
+
+  QueueEventSource:
+    Type: AWS::Lambda::EventSourceMapping
+    DependsOn: ServerConfig
+    Properties:
+      FunctionName: !Ref ServerFunction
+      EventSourceArn: !GetAtt Queue.Arn
+      BatchSize: !Ref QueueBatchSize
+      MaximumBatchingWindowInSeconds: 0
+      FunctionResponseTypes: [ReportBatchItemFailures]
+      ScalingConfig: { MaximumConcurrency: !Ref QueueMaxConcurrency }
+
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: EventBridge Scheduler role that invokes the Spotlane tick
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref "AWS::AccountId" }
+      Policies:
+        - PolicyName: invoke-tick
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: [!GetAtt ServerFunction.Arn, !Sub "${ServerFunction.Arn}:*"]
+
+  TickSchedule:
+    Type: AWS::Scheduler::Schedule
+    DependsOn: ServerConfig
+    Properties:
+      Name: !Sub "${AWS::StackName}-tick"
+      Description: Spotlane periodic tick (reap, timeouts, price refresh)
+      ScheduleExpression: rate(1 minute)
+      State: ENABLED
+      FlexibleTimeWindow: { Mode: "OFF" }
+      Target:
+        Arn: !GetAtt ServerFunction.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: '{"spotlane":"tick","scheduleArn":"<aws.scheduler.schedule-arn>","scheduledTime":"<aws.scheduler.scheduled-time>","executionId":"<aws.scheduler.execution-id>"}'
+        RetryPolicy:
+          MaximumRetryAttempts: 0
+          MaximumEventAgeInSeconds: 60
+
+Outputs:
+  ControlPlaneURL:
+    Description: Public URL of the control plane (Function URL). Use it as the CI webhook base URL.
+    Value: !Sub
+      - "https://${Host}"
+      - Host: !Select [2, !Split ["/", !GetAtt FunctionUrl.FunctionUrl]]
+  WebhookURL:
+    Description: Webhook URL to configure in the CI provider.
+    Value: !Sub
+      - "https://${Host}/webhooks/${CIProvider}"
+      - Host: !Select [2, !Split ["/", !GetAtt FunctionUrl.FunctionUrl]]
+  AdminTokenSecretName:
+    Description: Secrets Manager secret holding the admin token (sign in at /auth/token-login or send it as a Bearer token).
+    Value: !Sub "${AWS::StackName}/auth/admin-token"
+  OidcRedirectURI:
+    Description: Redirect URI to register with your OIDC provider.
+    Value: !Sub
+      - "https://${Host}/auth/callback"
+      - Host: !Select [2, !Split ["/", !GetAtt FunctionUrl.FunctionUrl]]
+  ServerConfigParameter:
+    Value: !Ref ServerConfig
+  SecretPrefix:
+    Description: Put CI secrets under this prefix (see README).
+    Value: !Sub "${AWS::StackName}/"
+  TableName:
+    Value: !Ref Table
+  QueueURL:
+    Value: !Ref Queue
+  DeadLetterQueueURL:
+    Value: !Ref DeadLetterQueue
+  BucketName:
+    Value: !Ref Bucket
+  RunnerRoleArn:
+    Description: Attach policies here if CI jobs need AWS access.
+    Value: !GetAtt RunnerRole.Arn
+  ServerFunctionName:
+    Value: !Ref ServerFunction

@@ -1,0 +1,59 @@
+output "control_plane_url" {
+  description = "Public URL for CI webhooks and runner agents."
+  value       = local.control_plane
+}
+
+output "internal_url" {
+  description = "Private URL that only Cloud Tasks and Cloud Scheduler can invoke."
+  value       = local.internal_url
+}
+
+output "github_webhook_url" {
+  description = "Webhook URL to set on the GitHub App."
+  value       = var.github == null ? null : "${local.control_plane}/webhooks/github"
+}
+
+output "gitlab_webhook_url" {
+  description = "Webhook URL to set in GitLab."
+  value       = var.gitlab == null ? null : "${local.control_plane}/webhooks/gitlab"
+}
+
+output "buildkite_webhook_url" {
+  description = "Webhook URL to set in Buildkite."
+  value       = var.buildkite ? "${local.control_plane}/webhooks/buildkite" : null
+}
+
+output "ci_secret_ids" {
+  description = "Secret Manager IDs the server reads for CI credentials."
+  value       = local.ci_secret_ids
+}
+
+output "admin_token_secret_id" {
+  description = "Secret Manager ID of the admin token (gcloud secrets versions access latest --secret=<id>)."
+  value       = local.auth_secret_ids["auth/admin-token"]
+}
+
+output "auth_secret_ids" {
+  description = "Secret Manager IDs the server reads for authentication."
+  value       = local.auth_secret_ids
+}
+
+output "oidc_redirect_uri" {
+  description = "Redirect URI to register with the OIDC provider."
+  value       = "${local.control_plane}/auth/callback"
+}
+
+output "controller_service_account" {
+  description = "Control plane runtime identity."
+  value       = google_service_account.controller.email
+}
+
+output "runner_service_account" {
+  description = "Identity attached to runner VMs."
+  value       = google_service_account.runner.email
+}
+
+output "server_config" {
+  description = "The rendered server.yaml (contains no secrets)."
+  value       = yamlencode(local.server_config)
+}

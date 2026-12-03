@@ -1,0 +1,197 @@
+locals {
+  ci_secret_ids = merge(
+    var.github == null ? {} : {
+      "github/private-key"    = "${local.secret_prefix}github_2Fprivate-key"
+      "github/webhook-secret" = "${local.secret_prefix}github_2Fwebhook-secret"
+    },
+    var.gitlab == null ? {} : {
+      "gitlab/api-token"      = "${local.secret_prefix}gitlab_2Fapi-token"
+      "gitlab/webhook-secret" = "${local.secret_prefix}gitlab_2Fwebhook-secret"
+    },
+    !var.buildkite ? {} : {
+      "buildkite/webhook-secret" = "${local.secret_prefix}buildkite_2Fwebhook-secret"
+      "buildkite/agent-token"    = "${local.secret_prefix}buildkite_2Fagent-token"
+      "buildkite/api-token"      = "${local.secret_prefix}buildkite_2Fapi-token"
+    },
+  )
+
+  key_secret_ids = {
+    "token-key"    = "${local.secret_prefix}token-key"
+    "internal-key" = "${local.secret_prefix}internal-key"
+  }
+
+  auth_secret_ids = merge(
+    {
+      "auth/admin-token"  = "${local.secret_prefix}auth_2Fadmin-token"
+      "auth/session-keys" = "${local.secret_prefix}auth_2Fsession-keys"
+    },
+    local.has_oidc_client_secret ? { (local.oidc_client_secret_name) = "${local.secret_prefix}auth_2Foidc-client-secret" } : {},
+  )
+
+  writable_secret_ids = merge(
+    { "auth/session-keys" = local.auth_secret_ids["auth/session-keys"] },
+    local.ci_secret_ids,
+  )
+
+  runtime_secret_ids = merge(local.key_secret_ids, local.ci_secret_ids, local.auth_secret_ids)
+}
+
+resource "google_secret_manager_secret" "runtime" {
+  for_each = local.runtime_secret_ids
+
+  secret_id = each.value
+  labels = {
+    spotlane-secret = replace(replace(each.key, "/", "_"), "-", "_")
+  }
+
+  replication {
+    auto {}
+  }
+
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_secret_manager_secret_iam_member" "controller_runtime" {
+  for_each = local.runtime_secret_ids
+
+  secret_id = google_secret_manager_secret.runtime[each.key].id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = google_service_account.controller.member
+}
+
+ephemeral "random_password" "token_key" {
+  length  = 64
+  special = false
+}
+
+ephemeral "random_password" "internal_key" {
+  length  = 64
+  special = false
+}
+
+resource "google_secret_manager_secret_iam_member" "controller_writable" {
+  for_each = local.writable_secret_ids
+
+  secret_id = google_secret_manager_secret.runtime[each.key].id
+  role      = "roles/secretmanager.secretVersionAdder"
+  member    = google_service_account.controller.member
+}
+
+ephemeral "random_password" "admin_token" {
+  length  = 64
+  special = false
+}
+
+ephemeral "random_password" "session_key" {
+  length  = 64
+  special = false
+}
+
+resource "google_secret_manager_secret_version" "admin_token" {
+  secret                 = google_secret_manager_secret.runtime["auth/admin-token"].id
+  secret_data_wo         = ephemeral.random_password.admin_token.result
+  secret_data_wo_version = var.auth_keys_version
+}
+
+resource "google_secret_manager_secret_version" "session_keys" {
+  secret                 = google_secret_manager_secret.runtime["auth/session-keys"].id
+  secret_data_wo         = ephemeral.random_password.session_key.result
+  secret_data_wo_version = var.auth_keys_version
+}
+
+resource "google_secret_manager_secret_version" "oidc_client_secret" {
+  count = local.has_oidc_client_secret && var.oidc_client_secret_version > 0 ? 1 : 0
+
+  secret                 = google_secret_manager_secret.runtime[local.oidc_client_secret_name].id
+  secret_data_wo         = var.oidc_client_secret
+  secret_data_wo_version = var.oidc_client_secret_version
+}
+
+resource "google_secret_manager_secret_version" "token_key" {
+  secret                 = google_secret_manager_secret.runtime["token-key"].id
+  secret_data_wo         = ephemeral.random_password.token_key.result
+  secret_data_wo_version = var.keys_version
+}
+
+resource "google_secret_manager_secret_version" "internal_key" {
+  secret                 = google_secret_manager_secret.runtime["internal-key"].id
+  secret_data_wo         = ephemeral.random_password.internal_key.result
+  secret_data_wo_version = var.keys_version
+}
+
+resource "google_secret_manager_secret_version" "github_private_key" {
+  count = var.github != null && var.ci_secrets_version > 0 ? 1 : 0
+
+  secret                 = google_secret_manager_secret.runtime["github/private-key"].id
+  secret_data_wo         = var.github_private_key
+  secret_data_wo_version = var.ci_secrets_version
+}
+
+resource "google_secret_manager_secret_version" "github_webhook_secret" {
+  count = var.github != null && var.ci_secrets_version > 0 ? 1 : 0
+
+  secret                 = google_secret_manager_secret.runtime["github/webhook-secret"].id
+  secret_data_wo         = var.github_webhook_secret
+  secret_data_wo_version = var.ci_secrets_version
+}
+
+resource "google_secret_manager_secret_version" "gitlab_api_token" {
+  count = var.gitlab != null && var.ci_secrets_version > 0 ? 1 : 0
+
+  secret                 = google_secret_manager_secret.runtime["gitlab/api-token"].id
+  secret_data_wo         = var.gitlab_api_token
+  secret_data_wo_version = var.ci_secrets_version
+}
+
+resource "google_secret_manager_secret_version" "gitlab_webhook_secret" {
+  count = var.gitlab != null && var.ci_secrets_version > 0 ? 1 : 0
+
+  secret                 = google_secret_manager_secret.runtime["gitlab/webhook-secret"].id
+  secret_data_wo         = var.gitlab_webhook_secret
+  secret_data_wo_version = var.ci_secrets_version
+}
+
+resource "google_secret_manager_secret_version" "buildkite_webhook_secret" {
+  count = var.buildkite && var.ci_secrets_version > 0 ? 1 : 0
+
+  secret                 = google_secret_manager_secret.runtime["buildkite/webhook-secret"].id
+  secret_data_wo         = var.buildkite_webhook_secret
+  secret_data_wo_version = var.ci_secrets_version
+}
+
+resource "google_secret_manager_secret_version" "buildkite_agent_token" {
+  count = var.buildkite && var.ci_secrets_version > 0 ? 1 : 0
+
+  secret                 = google_secret_manager_secret.runtime["buildkite/agent-token"].id
+  secret_data_wo         = var.buildkite_agent_token
+  secret_data_wo_version = var.ci_secrets_version
+}
+
+resource "google_secret_manager_secret_version" "buildkite_api_token" {
+  count = var.buildkite && var.buildkite_api_token_version > 0 ? 1 : 0
+
+  secret                 = google_secret_manager_secret.runtime["buildkite/api-token"].id
+  secret_data_wo         = var.buildkite_api_token
+  secret_data_wo_version = var.buildkite_api_token_version
+}
+
+resource "google_secret_manager_secret" "server_config" {
+  secret_id = "${var.name}-server-config"
+
+  replication {
+    auto {}
+  }
+
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_secret_manager_secret_version" "server_config" {
+  secret      = google_secret_manager_secret.server_config.id
+  secret_data = yamlencode(local.server_config)
+}
+
+resource "google_secret_manager_secret_iam_member" "controller_server_config" {
+  secret_id = google_secret_manager_secret.server_config.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = google_service_account.controller.member
+}

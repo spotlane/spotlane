@@ -1,0 +1,317 @@
+# images
+
+Packer templates for the builtin Linux runner images (`pkg/config` `builtinImages`):
+
+| Image | Base | Clouds |
+|---|---|---|
+| `ubuntu24-full-x64` | Ubuntu 24.04 LTS server, amd64 | AWS, GCP, Azure |
+| `ubuntu24-full-arm64` | Ubuntu 24.04 LTS server, arm64 | AWS, GCP, Azure |
+| `ubuntu22-full-x64` | Ubuntu 22.04 LTS server, amd64 | AWS, GCP, Azure |
+| `ubuntu22-full-arm64` | Ubuntu 22.04 LTS server, arm64 | AWS, GCP, Azure |
+
+One definition (`packer/`) builds all three clouds. The variant is chosen by
+`vars/<image>.pkrvars.hcl` (`ubuntu_release`, `arch`). `ubuntu24-gpu-x64` and
+`windows25-full-x64` are not covered here.
+
+On boot the cloud runs the Spotlane user data (cloud-init on AWS and Azure, the GCP guest
+environment's `startup-script` on GCP). It writes the job token and execs
+`/usr/local/bin/spotlane agent` (see `pkg/agent/README.md`).
+
+## Layout
+
+```
+packer/plugins.pkr.hcl     pinned plugins (amazon 1.8.4, googlecompute 1.2.9, azure 2.6.5)
+packer/variables.pkr.hcl   all knobs, tool versions and checksums
+packer/locals.pkr.hcl      base image selection per release/arch/cloud, names, tags
+packer/sources.pkr.hcl     amazon-ebs, googlecompute, azure-arm
+packer/build.pkr.hcl       provisioning order, Azure deprovision, manifest post-processor
+scripts/*.sh               provisioning, run as root in order
+tools/manifest2images.py   Packer manifest -> server.yaml images: map
+vars/                      per-image var files, cloud.example.pkrvars.hcl
+```
+
+## Build
+
+Requirements: Packer >= 1.11, Go (same as the repo), Python 3 (stdlib only), shellcheck for
+`make lint`.
+
+```sh
+cd images
+cp vars/cloud.example.pkrvars.hcl vars/cloud.pkrvars.hcl   # edit: project, regions, gallery
+make init
+make check                                                  # fmt -check, validate -syntax-only, shellcheck
+make build IMAGE=ubuntu24-full-x64 CLOUD=aws                # CLOUD=aws|gcp|azure|all|aws,gcp
+make build-all IMAGES="ubuntu24-full-x64 ubuntu24-full-arm64" CLOUD=all
+make images-yaml                                            # prints the images: map
+```
+
+`make build` first runs the root `make cross-<amd64|arm64>` (static
+`CGO_ENABLED=0 GOOS=linux`, `-trimpath`, same ldflags as `make build`; `make cross` builds both
+into `bin/spotlane-linux-<arch>`), copies the binary to `build/spotlane-linux-<arch>` and writes
+its SHA-256. Packer uploads the binary and
+`20-spotlane.sh` refuses to install it unless the checksum matches. Every downloaded artifact is
+checked the same way (pinned SHA-256 or pinned signing-key fingerprint).
+
+`vars/cloud.pkrvars.hcl` is used automatically if present (`CLOUD_VARS=` to change). Credentials
+come from the standard environment of each plugin: AWS SDK chain, Google ADC, Azure service
+principal (`ARM_CLIENT_ID`, `ARM_CLIENT_SECRET`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`) or the
+Azure CLI login when `ARM_CLIENT_ID` is empty.
+
+Build sequence (`packer/build.pkr.hcl`):
+
+1. `00-prepare.sh`: wait for cloud-init, disable/mask apt and maintenance timers, purge
+   `unattended-upgrades`, remove snaps and snapd, `apt-get dist-upgrade`.
+2. Reboot if `/var/run/reboot-required` (new kernel), so `autoremove` later drops the old one.
+3. `10-packages.sh` toolchain and actions/runner .NET dependencies.
+4. `20-spotlane.sh` binary, `runner` user, directories, sshd and journald drop-ins.
+5. `30-docker.sh`, `40-node.sh`, `50-ci-runners.sh`.
+6. `60-cloud.sh` per-cloud checks.
+7. `90-cleanup.sh` writes `/etc/spotlane/image.json`, cleans apt, logs, cloud-init state,
+   machine-id, SSH host keys and authorized keys.
+8. Azure only: `waagent -force -deprovision+user` (generalize).
+9. `manifest` post-processor appends to `build/manifest.json`.
+
+## Base images
+
+| Cloud | Reference | Source |
+|---|---|---|
+| AWS | owner `099720109477` (Canonical), name `ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-<amd64\|arm64>-server-*` (22.04: `hvm-ssd/ubuntu-jammy-22.04-…`), newest by creation date | https://documentation.ubuntu.com/aws/aws-how-to/instances/find-ubuntu-images/ |
+| GCP | project `ubuntu-os-cloud`, family `ubuntu-2404-lts-amd64`, `ubuntu-2404-lts-arm64`, `ubuntu-2204-lts`, `ubuntu-2204-lts-arm64` | https://cloud.google.com/compute/docs/images/os-details |
+| Azure | `Canonical:ubuntu-24_04-lts:server` / `server-arm64` (Gen2), 22.04 `Canonical:ubuntu-22_04-lts:server` / `server-arm64` | https://documentation.ubuntu.com/azure/azure-how-to/instances/find-ubuntu-images/ |
+
+The 22.04 AMI name uses `hvm-ssd`; Canonical's page lists both `ssd-gp3` and `ssd` volume
+prefixes without saying which releases have which, so check `describe-images` once before the
+first 22.04 build and change `aws_volume_path` in `locals.pkr.hcl` if gp3 AMIs exist for jammy.
+
+## Toolchain ("full")
+
+Chosen to cover what most workflows on GitHub-hosted Ubuntu runners actually call without a
+`setup-*` action (https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md),
+while leaving out the multi-GB SDK set (Java, .NET, Go, Ruby, PHP, Android, browsers, cloud
+CLIs). Those are fetched per job by `actions/setup-*` into the runner tool cache.
+
+| Component | Version (variable) | Source | Approx. size added |
+|---|---|---|---|
+| git, git-lfs, build-essential, pkg-config, jq, curl, wget, unzip, zip, xz, zstd, rsync, python3 + pip + venv, openssh-client, acl, sudo | Ubuntu archive at build time | apt, `--no-install-recommends` | ~300 MB (estimate) |
+| actions/runner deps: libicu, liblttng-ust, libkrb5-3, zlib1g, libssl3, libatomic1 | Ubuntu archive | apt (https://github.com/actions/runner/blob/main/docs/start/envlinux.md) | ~40 MB (estimate) |
+| Docker Engine, containerd, buildx, compose | `docker_version` 29.10.1, `containerd_version` 2.4.2-4, `buildx_version` 0.39.1, `compose_version` 5.8.1 | download.docker.com apt repo, key fingerprint `9DC8 5822 9FC7 DD38 854A E2D8 8D81 803C 0EBF CD88` (https://docs.docker.com/engine/install/ubuntu/) | 343 MB (sum of `Installed-Size`, noble amd64) |
+| Node.js LTS | `node_version` 26.14.0, `node_sha256` | nodejs.org official linux tarball, SHA-256 from `SHASUMS256.txt` | ~35 MB download, ~190 MB unpacked (estimate) |
+| gitlab-runner (binary only, not registered, no service) | `gitlab_runner_version` 19.6.2, `gitlab_runner_sha256` | official binary from `gitlab-runner-downloads` (https://docs.gitlab.com/runner/install/linux-manually/) | 145 MB |
+| buildkite-agent (not configured, service disabled) | `buildkite_agent_version` 4.15.0-15661 | apt.buildkite.com stable, key `32A37959C2FA5C3C99EFBC32A79206696452D198` (https://buildkite.com/docs/agent/ubuntu) | 72 MB |
+| actions/runner tarball cache | `github_runner_version` 2.338.2, `github_runner_sha256` | github.com/actions/runner releases | 228 MB x64, 140 MB arm64 |
+
+Removed: all snaps and snapd, `unattended-upgrades`, man pages, info pages and `/usr/share/doc`
+(except copyright files, enforced for later installs by `/etc/dpkg/dpkg.cfg.d/01-spotlane-nodoc`),
+apt lists and caches (`apt-get update` is needed before `apt-get install` in a job, as with any
+fresh VM).
+
+Why these choices:
+
+- Docker Engine from Docker's repo rather than Ubuntu's `docker.io`: buildx and the compose
+  plugin are only packaged there, and versions match what workflows expect from GitHub-hosted
+  runners. `docker-ce-rootless-extras` (a recommend) is skipped.
+- gitlab-runner as the official binary instead of the apt package: the `gitlab-runner` deb
+  hard-depends on `gitlab-runner-helper-images` (≈538 MB installed), and GitLab Runner downloads
+  a missing helper image on demand
+  (https://docs.gitlab.com/runner/install/linux-repository/, "Helper images package"). The deb's
+  post-install also creates a `gitlab-runner` user and service that would start at every boot.
+  The server runs `gitlab-runner run-single`, which only needs the binary.
+- Node from the official tarball rather than NodeSource or Ubuntu: one pinned, checksummed
+  artifact per arch, no extra apt repo. The runner ships its own Node for JavaScript actions;
+  the system Node is for user build steps.
+- Versions are pinned so a rebuild is reproducible and an upgrade is a reviewed diff. To bump:
+  update the variable and the matching SHA-256 from the vendor's published checksums
+  (Node `SHASUMS256.txt`, GitLab `release.sha256`, actions/runner release notes).
+
+Size: the Ubuntu cloud images use about 2–2.5 GB of their disk; this image adds roughly
+1.3 GB (x64) before the cleanup savings. Default disks: AWS 10 GiB gp3, GCP 10 GB pd-balanced,
+Azure inherits the Canonical 30 GiB OS disk. Runner pools must request at least that size.
+Measure with `df -h /` on a test VM after the first build; the numbers above are estimates
+except where the package metadata gives them.
+
+## Users, directories, boot
+
+- `runner` user: home `/home/runner`, password locked, `DenyUsers runner` for sshd, member of
+  `docker`, passwordless sudo when `runner_sudo = true` (default, as on GitHub-hosted runners).
+- `/var/lib/spotlane/work` (agent default work dir), owned by `runner`.
+- `/var/cache/spotlane/runner/<sha256>`: prefetched actions/runner tarball.
+- `/etc/spotlane/image.json`: image name, version, cloud, kernel and tool versions.
+- sshd: no root login, no password or keyboard-interactive auth.
+- journald: `Storage=volatile`, `RuntimeMaxUse=64M` (no journal writes to disk on a VM that
+  lives for one job).
+- Disabled and masked: `apt-daily{,-upgrade}.{timer,service}`, `unattended-upgrades`,
+  `motd-news`, `man-db`, `update-notifier-*`, `ua-timer`, `esm-cache`, `apt-news`, `e2scrub_*`,
+  `fstrim.timer`, `dpkg-db-backup`. The apt timers can start `apt-get update` and unattended
+  upgrades shortly after boot and hold the dpkg lock that job steps need
+  (https://documentation.ubuntu.com/server/how-to/software/automatic-updates/). Updates are
+  applied at image build time instead; rebuild the images regularly (weekly is a reasonable
+  default) to pick up security fixes.
+- Docker is socket-activated (`docker_socket_activation = true`): `docker.service` and
+  `containerd.service` are disabled, `docker.socket` is enabled, so dockerd starts on the first
+  Docker API call instead of during every boot
+  (https://docs.docker.com/engine/install/linux-postinstall/ covers enabling and disabling
+  these units). Jobs that never use Docker never pay for it.
+- cloud-init is kept, including the cloud-specific datasource configuration of the Canonical
+  image. `cloud-init clean --logs --seed --machine-id` resets it so the next boot is a first
+  boot (https://docs.cloud-init.io/en/latest/reference/cli.html).
+
+## Per-cloud decisions
+
+### AWS
+
+- IMDSv2 required on the build instance and on instances launched from the AMI
+  (`imds_support = "v2.0"`); the agent only uses IMDSv2.
+- ENA and NVMe drivers: present in the Ubuntu AWS kernel; `60-cloud.sh` fails the build if the
+  running kernel has no `ena` or `nvme` driver
+  (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/enhanced-networking-ena.html,
+  https://docs.aws.amazon.com/ebs/latest/userguide/nvme-ebs-volumes.html). `ena_support = true`
+  is set on the AMI.
+- SSM Agent: preinstalled on Ubuntu Server AMIs
+  (https://docs.aws.amazon.com/systems-manager/latest/userguide/ami-preinstalled-agent.html).
+  Removed by default (`aws_remove_ssm_agent`, and also by `purge_snapd`): runner VMs live for a
+  single job, Spotlane does not use SSM, and an unused agent still starts at boot, polls the
+  SSM endpoints and is one more privileged service. Set both variables to `false` to keep it.
+- Snapshot restore is lazy: blocks of a volume created from an AMI snapshot are fetched from S3
+  on first read (https://docs.aws.amazon.com/ebs/latest/userguide/ebs-initialize.html). Keeping
+  the image small also keeps first-read latency down; fast snapshot restore removes it but is
+  billed per snapshot per AZ-hour, so it is not enabled.
+
+### GCP
+
+- Guest environment (`google-guest-agent`) is part of the Ubuntu GCE image and is required:
+  Spotlane passes user data as the `startup-script` metadata key, which the guest environment
+  runs (https://cloud.google.com/compute/docs/images/guest-environment,
+  https://cloud.google.com/compute/docs/instances/startup-scripts/linux). `60-cloud.sh` checks
+  the package and keeps its units enabled.
+- gVNIC (`gve`) and virtio-net drivers are checked
+  (https://cloud.google.com/compute/docs/networking/using-gvnic).
+- `block-project-ssh-keys` is set on the build VM so project-wide keys are not added to the
+  image. The `packer` user created by the guest agent stays (without authorized keys).
+- Arm64 builds use `t2a-standard-2` in `us-central1-a`; change `gcp_zone` if T2A is not offered
+  in your zone.
+
+### Azure
+
+- Provisioning on Canonical images is done by cloud-init, which also processes `customData`
+  (https://learn.microsoft.com/en-us/azure/virtual-machines/linux/using-cloud-init). The Azure
+  Linux agent (`walinuxagent`) stays installed and enabled for extension handling and fabric
+  communication (https://learn.microsoft.com/en-us/azure/virtual-machines/extensions/agent-linux);
+  `60-cloud.sh` prints its `Provisioning.*` settings. `hv_netvsc` and `hv_storvsc` are checked.
+- The image is generalized with `waagent -force -deprovision+user`, as Packer's azure-arm docs
+  show and https://learn.microsoft.com/en-us/azure/virtual-machines/generalize describes. That
+  step also removes SSH host keys and the build user, so `90-cleanup.sh` skips those on Azure.
+- Output goes to an Azure Compute Gallery image version (`shared_image_gallery_destination`),
+  which is required for Arm64 and for cross-subscription sharing. Packer does not create the
+  gallery or the image definition. Create them once per image name:
+
+  ```sh
+  az sig create -g spotlane-images -r spotlane
+  az sig image-definition create -g spotlane-images -r spotlane -i ubuntu24-full-x64 \
+    --publisher acme --offer spotlane-runner --sku ubuntu24-full-x64 \
+    --os-type Linux --os-state Generalized --hyper-v-generation V2 --architecture x64
+  az sig image-definition create -g spotlane-images -r spotlane -i ubuntu24-full-arm64 \
+    --publisher acme --offer spotlane-runner --sku ubuntu24-full-arm64 \
+    --os-type Linux --os-state Generalized --hyper-v-generation V2 --architecture Arm64
+  ```
+
+  (https://learn.microsoft.com/en-us/cli/azure/sig/image-definition,
+  https://learn.microsoft.com/en-us/azure/virtual-machines/image-version)
+- Image versions are `YYYY.MMDD.hhmm` (UTC build time) unless `azure_image_version` is set.
+
+## Required permissions
+
+| Cloud | Permissions | Docs |
+|---|---|---|
+| AWS | The EC2 actions in the Packer amazon plugin's minimal IAM policy (run/terminate instances, temporary key pair and security group, create/copy/register/modify AMIs and snapshots, tags). | https://developer.hashicorp.com/packer/integrations/hashicorp/amazon |
+| GCP | `roles/compute.instanceAdmin.v1` and `roles/iam.serviceAccountUser` on the build project (plus `roles/compute.networkUser` on a Shared VPC host). | https://github.com/hashicorp/packer-plugin-googlecompute/blob/main/docs/README.md |
+| Azure | Contributor on the subscription (Packer creates a temporary resource group), or Contributor on `azure_build_resource_group` plus write on the gallery's resource group. | https://developer.hashicorp.com/packer/integrations/hashicorp/azure/latest/components/builder/arm |
+
+Use dedicated build identities, not personal credentials.
+
+## Cost
+
+Building: one small on-demand VM (2 vCPU) for the build, typically 10–20 minutes per image per
+cloud, plus its temporary disk and public IP. Downloads during the build are ingress.
+
+Storing (multiply by the current list price on each pricing page):
+
+- AWS: EBS snapshots in the Standard tier are billed for the blocks stored, per GB-month, in
+  every region the AMI is copied to (https://aws.amazon.com/ebs/pricing/). Each AMI here stores
+  roughly 3–4 GB.
+- GCP: custom image storage per GB-month, by storage location
+  (https://cloud.google.com/compute/disks-image-pricing). One image serves all regions; a
+  multi-region storage location (`us`, `eu`, `asia`) is the usual choice.
+- Azure: the gallery is free; each replica is billed as a snapshot of the occupied size, per
+  region and replica (https://learn.microsoft.com/en-us/azure/virtual-machines/azure-compute-gallery,
+  Billing). Keep one replica per region.
+
+With weekly rebuilds, deregister old AMIs and delete their snapshots, delete old GCP images
+(the family keeps pointing at the newest) and old gallery versions; otherwise storage grows
+linearly.
+
+Run-time cost effects: socket-activated Docker and the disabled timers shorten boot. The
+runner tarball cache avoids a ~140–230 MB download per GitHub job; in private subnets behind a
+NAT gateway that download is billed as NAT data processing on every job.
+
+## Sharing images with customer accounts
+
+- AWS: grant launch permission to accounts, organizations or OUs (`aws_ami_users`,
+  `aws_ami_org_arns`, `aws_ami_ou_arns`), or make the AMI public with `aws_ami_groups = ["all"]`
+  (requires block public access for AMIs to be disabled in the account and region; encrypted
+  AMIs cannot be public). Copy to every region customers use with `aws_copy_regions`
+  (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/sharing-amis.html,
+  https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/sharingamis-intro.html,
+  https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/block-public-access-to-amis.html,
+  https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/CopyingAMIs.html). Launch permissions
+  are per region and per AMI, so every rebuild needs the same sharing; Packer applies it to
+  copies as well.
+- GCP: grant `roles/compute.imageUser` on the image or on the image project to customer
+  principals, or to `allAuthenticatedUsers` to make it public
+  (https://cloud.google.com/compute/docs/images/managing-access-custom-images). Customers then
+  reference `projects/<project>/global/images/<name>` or
+  `projects/<project>/global/images/family/spotlane-<image>`.
+- Azure: share the gallery with specific subscriptions or tenants (direct shared gallery,
+  reference `/sharedGalleries/<unique name>/…`) or publish it as a community gallery visible to
+  all Azure customers (reference `/communityGalleries/<public name>/…`)
+  (https://learn.microsoft.com/en-us/azure/virtual-machines/share-gallery-direct,
+  https://learn.microsoft.com/en-us/azure/virtual-machines/share-gallery-community). RBAC on the
+  gallery works within the same tenant. Replicate versions to every region customers use
+  (`azure_replication_regions`).
+
+## server.yaml
+
+`make images-yaml` (or `python3 -I tools/manifest2images.py build/manifest.json`) prints the
+`images:` map that `ImageResolver` reads: per image, `aws/<region>` keys for every AMI copy, a
+`gcp` key and an `azure` key. The newest build per image and cloud wins.
+
+```yaml
+images:
+  ubuntu24-full-x64:
+    "aws/us-east-1": "ami-0123456789abcdef0"
+    "aws/eu-west-1": "ami-0fedcba9876543210"
+    "azure": "/subscriptions/<sub>/resourceGroups/spotlane-images/providers/Microsoft.Compute/galleries/spotlane/images/ubuntu24-full-x64/versions/2026.1203.1500"
+    "gcp": "projects/acme-images/global/images/spotlane-ubuntu24-full-x64-20261203150000"
+```
+
+Options: `--last-run` (only the latest Packer run), `--gcp-family` (reference the image family),
+`--azure-community-gallery <public name>` or `--azure-shared-gallery <unique name>` (reference
+the shared form instead of the resource ID), `--json`. Several manifest files can be merged.
+
+## Validation
+
+`make check` runs `packer fmt -check`, `packer validate -syntax-only` for the four var files,
+shellcheck and a Python syntax check, without plugins or credentials. A full
+`packer validate` needs `make init` and resolves no cloud resources, but loads the plugins.
+
+## Agent integration
+
+- Runner cache: before downloading `runnerUrl` the agent checks
+  `/var/cache/spotlane/runner/<lowercase runnerSha256>` (`SPOTLANE_RUNNER_CACHE`). A regular file
+  with a matching SHA-256 is extracted with no download; a missing or corrupted entry falls back
+  to the download, which is not written back. The server always asks for the latest
+  actions/runner release, so the cache hits until the next runner release after the image build.
+- Runner user: actions/runner's `run.sh` refuses to run as root unless `RUNNER_ALLOW_RUNASROOT`
+  is set. The user data runs the agent as root; the agent runs the CI command as `runner`
+  (default `SPOTLANE_RUN_AS`) with its supplementary groups (`docker`), `HOME=/home/runner`, and
+  first chowns the work dir and the extracted runner to `runner`. Without a `runner` user the job
+  fails unless `SPOTLANE_RUN_AS=root` is set (see `pkg/agent/README.md`, "Runner user").

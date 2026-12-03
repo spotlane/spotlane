@@ -32,7 +32,7 @@ func main() {
 	var err error
 	switch os.Args[1] {
 	case "agent":
-		err = errors.New("agent: not implemented yet")
+		os.Exit(runAgent(os.Args[2:]))
 	case "import":
 		err = runImport(os.Args[2:])
 	case "github-app":

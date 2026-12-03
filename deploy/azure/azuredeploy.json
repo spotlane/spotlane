@@ -1,0 +1,1759 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.49.2.45890",
+      "templateHash": "5380357059297837053"
+    }
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "[deployment().location]",
+      "metadata": {
+        "description": "Region for the control plane (Container Apps, Cosmos DB, Storage, Key Vault)."
+      }
+    },
+    "runnerLocation": {
+      "type": "string",
+      "defaultValue": "[parameters('location')]",
+      "metadata": {
+        "description": "Region runner VMs are launched in. Must match the runner VNet created here."
+      }
+    },
+    "prefix": {
+      "type": "string",
+      "defaultValue": "spotlane",
+      "minLength": 3,
+      "maxLength": 11,
+      "metadata": {
+        "description": "Short lowercase prefix for resource names."
+      }
+    },
+    "controlPlaneResourceGroupName": {
+      "type": "string",
+      "defaultValue": "[format('{0}-control-plane', parameters('prefix'))]",
+      "metadata": {
+        "description": "Resource group for the control plane."
+      }
+    },
+    "runnerResourceGroupName": {
+      "type": "string",
+      "defaultValue": "[format('{0}-runners', parameters('prefix'))]",
+      "metadata": {
+        "description": "Resource group runner VMs, NICs and disks are created in."
+      }
+    },
+    "serverImage": {
+      "type": "string",
+      "metadata": {
+        "description": "spotlane-server container image, e.g. registry.example.com/spotlane/spotlane-server:1.2.3 (pin a digest in production)."
+      }
+    },
+    "registryServer": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Registry login server for a private image. Empty for anonymous pulls."
+      }
+    },
+    "registryUsername": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Registry username (with registryPassword). Ignored when registryServer is empty."
+      }
+    },
+    "registryPassword": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Registry password or token. Ignored when registryServer is empty."
+      }
+    },
+    "controlPlaneUrl": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Public origin of the control plane (https://host, no path, no trailing slash). Empty = the Container App default FQDN."
+      }
+    },
+    "oidcIssuer": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "OpenID Connect issuer URL for web sign-in, exactly as the provider's discovery document states it. Empty = admin token only."
+      }
+    },
+    "oidcClientId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "OIDC client id. Required with oidcIssuer."
+      }
+    },
+    "oidcConfidentialClient": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "true: confidential client, the server reads auth/oidc-client-secret. false: public client (PKCE only)."
+      }
+    },
+    "oidcClientSecret": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "OIDC client secret (confidential clients). Empty keeps the stored value (placeholder on first deploy with keyMode=script)."
+      }
+    },
+    "oidcAllowedEmails": {
+      "type": "array",
+      "defaultValue": [],
+      "metadata": {
+        "description": "Email addresses allowed to sign in with OIDC."
+      }
+    },
+    "oidcAllowedDomains": {
+      "type": "array",
+      "defaultValue": [],
+      "metadata": {
+        "description": "Email domains allowed to sign in with OIDC (exact match)."
+      }
+    },
+    "oidcAllowedGroups": {
+      "type": "array",
+      "defaultValue": [],
+      "metadata": {
+        "description": "Values of the groups claim allowed to sign in with OIDC."
+      }
+    },
+    "defaultOrg": {
+      "type": "string",
+      "defaultValue": "default",
+      "metadata": {
+        "description": "Default org id used by the scheduler (scheduler.defaultOrg)."
+      }
+    },
+    "githubAppId": {
+      "type": "int",
+      "defaultValue": 0,
+      "metadata": {
+        "description": "GitHub App id. 0 disables GitHub."
+      }
+    },
+    "githubClientId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "GitHub App client id (optional)."
+      }
+    },
+    "gitlabBaseUrl": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "GitLab base URL, e.g. https://gitlab.example.com. Empty disables GitLab."
+      }
+    },
+    "buildkiteEnabled": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Enable Buildkite."
+      }
+    },
+    "githubPrivateKey": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "GitHub App private key PEM. Empty keeps the stored value (placeholder on first deploy)."
+      }
+    },
+    "githubWebhookSecret": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "GitHub webhook secret. Empty keeps the stored value."
+      }
+    },
+    "gitlabApiToken": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "GitLab API token. Empty keeps the stored value."
+      }
+    },
+    "gitlabWebhookSecret": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "GitLab webhook secret or signing token (whsec_...). Empty keeps the stored value."
+      }
+    },
+    "buildkiteWebhookSecret": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Buildkite webhook token. Empty keeps the stored value."
+      }
+    },
+    "buildkiteAgentToken": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Buildkite agent token. Empty keeps the stored value."
+      }
+    },
+    "buildkiteApiToken": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional Buildkite REST API token with read_build_logs, used only to read job logs for failure triage. Empty keeps the stored value."
+      }
+    },
+    "keyMode": {
+      "type": "string",
+      "defaultValue": "script",
+      "allowedValues": [
+        "script",
+        "provided"
+      ],
+      "metadata": {
+        "description": "script: a deployment script creates token-key and internal-key from /dev/urandom only if absent. provided: pass tokenKey and internalKey."
+      }
+    },
+    "tokenKey": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "keyMode=provided only: token-key, at least 32 bytes (e.g. openssl rand -base64 48)."
+      }
+    },
+    "internalKey": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "keyMode=provided only: internal-key, at least 32 bytes."
+      }
+    },
+    "adminToken": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "keyMode=provided only: admin token, 32 to 512 characters (e.g. openssl rand -base64 48). Empty keeps the stored value; required on the first deployment."
+      }
+    },
+    "sessionKey": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "keyMode=provided only: session key, base64 of at least 32 bytes (e.g. openssl rand -base64 48). Empty keeps the stored value; required on the first deployment."
+      }
+    },
+    "scriptRunTag": {
+      "type": "string",
+      "defaultValue": "[utcNow()]",
+      "metadata": {
+        "description": "Changes on every deployment so the key/placeholder script re-runs (it is idempotent)."
+      }
+    },
+    "adminPrincipalId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Object id of a user or group granted Key Vault Secrets Officer to set CI secrets. Empty = none."
+      }
+    },
+    "adminPrincipalType": {
+      "type": "string",
+      "defaultValue": "User",
+      "allowedValues": [
+        "User",
+        "Group",
+        "ServicePrincipal"
+      ]
+    },
+    "runnerSshPublicKey": {
+      "type": "string",
+      "metadata": {
+        "description": "SSH public key for the runner admin account (password auth is disabled; runners have no inbound access)."
+      }
+    },
+    "runnerImageX64": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Runner image reference for x64 jobs (Publisher:Offer:Sku:Version or a gallery image id). Must contain /usr/local/bin/spotlane."
+      }
+    },
+    "runnerImageArm64": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Runner image reference for arm64 jobs."
+      }
+    },
+    "runnerOsDiskType": {
+      "type": "string",
+      "defaultValue": "StandardSSD_LRS",
+      "allowedValues": [
+        "StandardSSD_LRS",
+        "Standard_LRS",
+        "Premium_LRS"
+      ]
+    },
+    "runnerOutbound": {
+      "type": "string",
+      "defaultValue": "default",
+      "allowedValues": [
+        "default",
+        "natGateway"
+      ],
+      "metadata": {
+        "description": "default: subnet keeps default outbound access ($0, implicit, Microsoft-owned IP). natGateway: explicit NAT gateway (hourly + per-GB charges)."
+      }
+    },
+    "runnerVnetAddressPrefix": {
+      "type": "string",
+      "defaultValue": "10.80.0.0/16"
+    },
+    "runnerSubnetAddressPrefix": {
+      "type": "string",
+      "defaultValue": "10.80.0.0/20"
+    },
+    "azureCaPem": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "PEM bundle of the Azure intermediate CAs used to verify IMDS attested data (identity.azureCAFile). Empty = not configured."
+      }
+    },
+    "maxReplicas": {
+      "type": "int",
+      "defaultValue": 5,
+      "minValue": 1,
+      "maxValue": 30
+    },
+    "queueLengthPerReplica": {
+      "type": "int",
+      "defaultValue": 20,
+      "metadata": {
+        "description": "Messages per replica for the azure-queue scale rule."
+      }
+    },
+    "enableTickJob": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the per-minute tick job. Requires a server image that implements `spotlane-server tick` (see README)."
+      }
+    },
+    "enableLogs": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Send container logs to a Log Analytics workspace."
+      }
+    }
+  },
+  "variables": {
+    "suffix": "[take(uniqueString(subscription().id, parameters('controlPlaneResourceGroupName')), 8)]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Resources/resourceGroups",
+      "apiVersion": "2024-03-01",
+      "name": "[parameters('controlPlaneResourceGroupName')]",
+      "location": "[parameters('location')]"
+    },
+    {
+      "type": "Microsoft.Resources/resourceGroups",
+      "apiVersion": "2024-03-01",
+      "name": "[parameters('runnerResourceGroupName')]",
+      "location": "[parameters('runnerLocation')]"
+    },
+    {
+      "type": "Microsoft.Authorization/roleDefinitions",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(subscription().id, 'spotlane-compute-reader', parameters('controlPlaneResourceGroupName'))]",
+      "properties": {
+        "roleName": "[format('Spotlane compute reader ({0})', parameters('controlPlaneResourceGroupName'))]",
+        "description": "Lists VM SKUs and polls Compute/Network async operations for Spotlane.",
+        "type": "CustomRole",
+        "assignableScopes": [
+          "[subscription().id]"
+        ],
+        "permissions": [
+          {
+            "actions": [
+              "Microsoft.Compute/skus/read",
+              "Microsoft.Compute/locations/operations/read",
+              "Microsoft.Compute/locations/diskOperations/read",
+              "Microsoft.Network/locations/operations/read",
+              "Microsoft.Network/locations/operationResults/read"
+            ],
+            "notActions": [],
+            "dataActions": [],
+            "notDataActions": []
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(subscription().id, subscriptionResourceId('Microsoft.Authorization/roleDefinitions', guid(subscription().id, 'spotlane-compute-reader', parameters('controlPlaneResourceGroupName'))), parameters('controlPlaneResourceGroupName'))]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', guid(subscription().id, 'spotlane-compute-reader', parameters('controlPlaneResourceGroupName')))]",
+        "principalId": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('controlPlaneResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-control-plane'), '2025-04-01').outputs.serverPrincipalId.value]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', guid(subscription().id, 'spotlane-compute-reader', parameters('controlPlaneResourceGroupName')))]",
+        "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('controlPlaneResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-control-plane')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "spotlane-runners",
+      "resourceGroup": "[parameters('runnerResourceGroupName')]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('runnerLocation')]"
+          },
+          "prefix": {
+            "value": "[parameters('prefix')]"
+          },
+          "outbound": {
+            "value": "[parameters('runnerOutbound')]"
+          },
+          "vnetAddressPrefix": {
+            "value": "[parameters('runnerVnetAddressPrefix')]"
+          },
+          "subnetAddressPrefix": {
+            "value": "[parameters('runnerSubnetAddressPrefix')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "1998883338237400128"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string"
+            },
+            "prefix": {
+              "type": "string"
+            },
+            "outbound": {
+              "type": "string",
+              "allowedValues": [
+                "default",
+                "natGateway"
+              ]
+            },
+            "vnetAddressPrefix": {
+              "type": "string"
+            },
+            "subnetAddressPrefix": {
+              "type": "string"
+            }
+          },
+          "variables": {
+            "useNat": "[equals(parameters('outbound'), 'natGateway')]"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Network/networkSecurityGroups",
+              "apiVersion": "2024-05-01",
+              "name": "[format('{0}-runners-nsg', parameters('prefix'))]",
+              "location": "[parameters('location')]",
+              "properties": {
+                "securityRules": []
+              }
+            },
+            {
+              "condition": "[variables('useNat')]",
+              "type": "Microsoft.Network/publicIPAddresses",
+              "apiVersion": "2024-05-01",
+              "name": "[format('{0}-runners-nat-ip', parameters('prefix'))]",
+              "location": "[parameters('location')]",
+              "sku": {
+                "name": "Standard"
+              },
+              "properties": {
+                "publicIPAllocationMethod": "Static",
+                "publicIPAddressVersion": "IPv4"
+              }
+            },
+            {
+              "condition": "[variables('useNat')]",
+              "type": "Microsoft.Network/natGateways",
+              "apiVersion": "2024-05-01",
+              "name": "[format('{0}-runners-nat', parameters('prefix'))]",
+              "location": "[parameters('location')]",
+              "sku": {
+                "name": "Standard"
+              },
+              "properties": {
+                "idleTimeoutInMinutes": 4,
+                "publicIpAddresses": [
+                  {
+                    "id": "[resourceId('Microsoft.Network/publicIPAddresses', format('{0}-runners-nat-ip', parameters('prefix')))]"
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/publicIPAddresses', format('{0}-runners-nat-ip', parameters('prefix')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Network/virtualNetworks",
+              "apiVersion": "2024-05-01",
+              "name": "[format('{0}-runners-vnet', parameters('prefix'))]",
+              "location": "[parameters('location')]",
+              "properties": {
+                "addressSpace": {
+                  "addressPrefixes": [
+                    "[parameters('vnetAddressPrefix')]"
+                  ]
+                },
+                "subnets": [
+                  {
+                    "name": "runners",
+                    "properties": {
+                      "addressPrefix": "[parameters('subnetAddressPrefix')]",
+                      "defaultOutboundAccess": "[not(variables('useNat'))]",
+                      "networkSecurityGroup": {
+                        "id": "[resourceId('Microsoft.Network/networkSecurityGroups', format('{0}-runners-nsg', parameters('prefix')))]"
+                      },
+                      "natGateway": "[if(variables('useNat'), createObject('id', resourceId('Microsoft.Network/natGateways', format('{0}-runners-nat', parameters('prefix')))), null())]"
+                    }
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/natGateways', format('{0}-runners-nat', parameters('prefix')))]",
+                "[resourceId('Microsoft.Network/networkSecurityGroups', format('{0}-runners-nsg', parameters('prefix')))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "subnetId": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Network/virtualNetworks', format('{0}-runners-vnet', parameters('prefix'))), '2024-05-01').subnets[0].id]"
+            },
+            "vnetId": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.Network/virtualNetworks', format('{0}-runners-vnet', parameters('prefix')))]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[subscriptionResourceId('Microsoft.Resources/resourceGroups', parameters('runnerResourceGroupName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "spotlane-control-plane",
+      "resourceGroup": "[parameters('controlPlaneResourceGroupName')]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "prefix": {
+            "value": "[parameters('prefix')]"
+          },
+          "suffix": {
+            "value": "[variables('suffix')]"
+          },
+          "serverImage": {
+            "value": "[parameters('serverImage')]"
+          },
+          "registryServer": {
+            "value": "[parameters('registryServer')]"
+          },
+          "registryUsername": {
+            "value": "[parameters('registryUsername')]"
+          },
+          "registryPassword": {
+            "value": "[parameters('registryPassword')]"
+          },
+          "controlPlaneUrl": {
+            "value": "[parameters('controlPlaneUrl')]"
+          },
+          "oidcIssuer": {
+            "value": "[parameters('oidcIssuer')]"
+          },
+          "oidcClientId": {
+            "value": "[parameters('oidcClientId')]"
+          },
+          "oidcConfidentialClient": {
+            "value": "[parameters('oidcConfidentialClient')]"
+          },
+          "oidcClientSecret": {
+            "value": "[parameters('oidcClientSecret')]"
+          },
+          "oidcAllowedEmails": {
+            "value": "[parameters('oidcAllowedEmails')]"
+          },
+          "oidcAllowedDomains": {
+            "value": "[parameters('oidcAllowedDomains')]"
+          },
+          "oidcAllowedGroups": {
+            "value": "[parameters('oidcAllowedGroups')]"
+          },
+          "defaultOrg": {
+            "value": "[parameters('defaultOrg')]"
+          },
+          "githubAppId": {
+            "value": "[parameters('githubAppId')]"
+          },
+          "githubClientId": {
+            "value": "[parameters('githubClientId')]"
+          },
+          "gitlabBaseUrl": {
+            "value": "[parameters('gitlabBaseUrl')]"
+          },
+          "buildkiteEnabled": {
+            "value": "[parameters('buildkiteEnabled')]"
+          },
+          "githubPrivateKey": {
+            "value": "[parameters('githubPrivateKey')]"
+          },
+          "githubWebhookSecret": {
+            "value": "[parameters('githubWebhookSecret')]"
+          },
+          "gitlabApiToken": {
+            "value": "[parameters('gitlabApiToken')]"
+          },
+          "gitlabWebhookSecret": {
+            "value": "[parameters('gitlabWebhookSecret')]"
+          },
+          "buildkiteWebhookSecret": {
+            "value": "[parameters('buildkiteWebhookSecret')]"
+          },
+          "buildkiteAgentToken": {
+            "value": "[parameters('buildkiteAgentToken')]"
+          },
+          "buildkiteApiToken": {
+            "value": "[parameters('buildkiteApiToken')]"
+          },
+          "keyMode": {
+            "value": "[parameters('keyMode')]"
+          },
+          "tokenKey": {
+            "value": "[parameters('tokenKey')]"
+          },
+          "internalKey": {
+            "value": "[parameters('internalKey')]"
+          },
+          "adminToken": {
+            "value": "[parameters('adminToken')]"
+          },
+          "sessionKey": {
+            "value": "[parameters('sessionKey')]"
+          },
+          "scriptRunTag": {
+            "value": "[parameters('scriptRunTag')]"
+          },
+          "adminPrincipalId": {
+            "value": "[parameters('adminPrincipalId')]"
+          },
+          "adminPrincipalType": {
+            "value": "[parameters('adminPrincipalType')]"
+          },
+          "runnerLocation": {
+            "value": "[parameters('runnerLocation')]"
+          },
+          "runnerResourceGroupName": {
+            "value": "[parameters('runnerResourceGroupName')]"
+          },
+          "runnerSubnetId": {
+            "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('runnerResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-runners'), '2025-04-01').outputs.subnetId.value]"
+          },
+          "runnerSshPublicKey": {
+            "value": "[parameters('runnerSshPublicKey')]"
+          },
+          "runnerImageX64": {
+            "value": "[parameters('runnerImageX64')]"
+          },
+          "runnerImageArm64": {
+            "value": "[parameters('runnerImageArm64')]"
+          },
+          "runnerOsDiskType": {
+            "value": "[parameters('runnerOsDiskType')]"
+          },
+          "azureCaPem": {
+            "value": "[parameters('azureCaPem')]"
+          },
+          "maxReplicas": {
+            "value": "[parameters('maxReplicas')]"
+          },
+          "queueLengthPerReplica": {
+            "value": "[parameters('queueLengthPerReplica')]"
+          },
+          "enableTickJob": {
+            "value": "[parameters('enableTickJob')]"
+          },
+          "enableLogs": {
+            "value": "[parameters('enableLogs')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "16246022656300260298"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string"
+            },
+            "prefix": {
+              "type": "string",
+              "minLength": 3
+            },
+            "suffix": {
+              "type": "string"
+            },
+            "serverImage": {
+              "type": "string"
+            },
+            "registryServer": {
+              "type": "string"
+            },
+            "registryUsername": {
+              "type": "string"
+            },
+            "registryPassword": {
+              "type": "securestring"
+            },
+            "controlPlaneUrl": {
+              "type": "string"
+            },
+            "oidcIssuer": {
+              "type": "string"
+            },
+            "oidcClientId": {
+              "type": "string"
+            },
+            "oidcConfidentialClient": {
+              "type": "bool"
+            },
+            "oidcClientSecret": {
+              "type": "securestring"
+            },
+            "oidcAllowedEmails": {
+              "type": "array"
+            },
+            "oidcAllowedDomains": {
+              "type": "array"
+            },
+            "oidcAllowedGroups": {
+              "type": "array"
+            },
+            "defaultOrg": {
+              "type": "string"
+            },
+            "githubAppId": {
+              "type": "int"
+            },
+            "githubClientId": {
+              "type": "string"
+            },
+            "gitlabBaseUrl": {
+              "type": "string"
+            },
+            "buildkiteEnabled": {
+              "type": "bool"
+            },
+            "githubPrivateKey": {
+              "type": "securestring"
+            },
+            "githubWebhookSecret": {
+              "type": "securestring"
+            },
+            "gitlabApiToken": {
+              "type": "securestring"
+            },
+            "gitlabWebhookSecret": {
+              "type": "securestring"
+            },
+            "buildkiteWebhookSecret": {
+              "type": "securestring"
+            },
+            "buildkiteAgentToken": {
+              "type": "securestring"
+            },
+            "buildkiteApiToken": {
+              "type": "securestring"
+            },
+            "keyMode": {
+              "type": "string"
+            },
+            "tokenKey": {
+              "type": "securestring"
+            },
+            "internalKey": {
+              "type": "securestring"
+            },
+            "adminToken": {
+              "type": "securestring"
+            },
+            "sessionKey": {
+              "type": "securestring"
+            },
+            "scriptRunTag": {
+              "type": "string"
+            },
+            "adminPrincipalId": {
+              "type": "string"
+            },
+            "adminPrincipalType": {
+              "type": "string"
+            },
+            "runnerLocation": {
+              "type": "string"
+            },
+            "runnerResourceGroupName": {
+              "type": "string"
+            },
+            "runnerSubnetId": {
+              "type": "string"
+            },
+            "runnerSshPublicKey": {
+              "type": "string"
+            },
+            "runnerImageX64": {
+              "type": "string"
+            },
+            "runnerImageArm64": {
+              "type": "string"
+            },
+            "runnerOsDiskType": {
+              "type": "string"
+            },
+            "azureCaPem": {
+              "type": "string"
+            },
+            "maxReplicas": {
+              "type": "int"
+            },
+            "queueLengthPerReplica": {
+              "type": "int"
+            },
+            "enableTickJob": {
+              "type": "bool"
+            },
+            "enableLogs": {
+              "type": "bool"
+            }
+          },
+          "variables": {
+            "$fxv#0": "#!/bin/bash\nset -euo pipefail\n\n: \"${VAULT:?}\"\n\ntries=10\n\nexists() {\n  local name=$1 out i\n  for ((i = 1; i <= tries; i++)); do\n    if out=$(az keyvault secret show --vault-name \"$VAULT\" --name \"$name\" --query id --output tsv 2>&1); then\n      return 0\n    fi\n    if grep -q 'SecretNotFound' <<<\"$out\"; then\n      return 1\n    fi\n    sleep 30\n  done\n  echo \"cannot read secret $name: $out\" >&2\n  exit 1\n}\n\nput() {\n  local name=$1 value=$2 f i\n  f=$(mktemp)\n  printf '%s' \"$value\" >\"$f\"\n  for ((i = 1; i <= tries; i++)); do\n    if az keyvault secret set --vault-name \"$VAULT\" --name \"$name\" --file \"$f\" --encoding utf-8 \\\n      --content-type 'text/plain; charset=utf-8' --output none 2>/dev/null; then\n      rm -f \"$f\"\n      echo \"set $name\"\n      return 0\n    fi\n    sleep 30\n  done\n  rm -f \"$f\"\n  echo \"cannot set secret $name\" >&2\n  exit 1\n}\n\nensure_random() {\n  if ! exists \"$1\"; then\n    put \"$1\" \"$(head -c 48 /dev/urandom | base64 | tr -d '\\n')\"\n  fi\n}\n\nensure_value() {\n  if [[ -n \"$2\" ]]; then\n    put \"$1\" \"$2\"\n  elif ! exists \"$1\"; then\n    put \"$1\" \"REPLACE_ME\"\n  fi\n}\n\nif [[ \"${GENERATE_KEYS:-true}\" == \"true\" ]]; then\n  ensure_random token-2dkey\n  ensure_random internal-2dkey\n  ensure_random auth-2fadmin-2dtoken\n  ensure_random auth-2fsession-2dkeys\nfi\n\nif [[ \"${OIDC_CLIENT_SECRET_ENABLED:-false}\" == \"true\" ]]; then\n  ensure_value auth-2foidc-2dclient-2dsecret \"${OIDC_CLIENT_SECRET:-}\"\nfi\n\nif [[ \"${GITHUB_ENABLED:-false}\" == \"true\" ]]; then\n  ensure_value github-2fprivate-2dkey \"${GITHUB_PRIVATE_KEY:-}\"\n  ensure_value github-2fwebhook-2dsecret \"${GITHUB_WEBHOOK_SECRET:-}\"\nfi\n\nif [[ \"${GITLAB_ENABLED:-false}\" == \"true\" ]]; then\n  ensure_value gitlab-2fapi-2dtoken \"${GITLAB_API_TOKEN:-}\"\n  ensure_value gitlab-2fwebhook-2dsecret \"${GITLAB_WEBHOOK_SECRET:-}\"\nfi\n\nif [[ \"${BUILDKITE_ENABLED:-false}\" == \"true\" ]]; then\n  ensure_value buildkite-2fwebhook-2dsecret \"${BUILDKITE_WEBHOOK_SECRET:-}\"\n  ensure_value buildkite-2fagent-2dtoken \"${BUILDKITE_AGENT_TOKEN:-}\"\n  ensure_value buildkite-2fapi-2dtoken \"${BUILDKITE_API_TOKEN:-}\"\nfi\n\necho '{}' >\"$AZ_SCRIPTS_OUTPUT_PATH\"\n",
+            "names": {
+              "serverIdentity": "[format('{0}-server-id', parameters('prefix'))]",
+              "bootstrapIdentity": "[format('{0}-bootstrap-id', parameters('prefix'))]",
+              "logs": "[format('{0}-logs-{1}', parameters('prefix'), parameters('suffix'))]",
+              "environment": "[format('{0}-env', parameters('prefix'))]",
+              "app": "[format('{0}-server', parameters('prefix'))]",
+              "tickJob": "[format('{0}-tick', parameters('prefix'))]",
+              "cosmos": "[format('{0}-db-{1}', parameters('prefix'), parameters('suffix'))]",
+              "storage": "[format('st{0}', uniqueString(resourceGroup().id, parameters('prefix')))]",
+              "keyVault": "[take(format('{0}-kv-{1}', parameters('prefix'), parameters('suffix')), 24)]",
+              "database": "spotlane",
+              "queue": "spotlane",
+              "blobContainer": "spotlane"
+            },
+            "roles": {
+              "keyVaultSecretsUser": "4633458b-17de-408a-b874-0445c86b69e6",
+              "keyVaultSecretsOfficer": "b86a8fe4-44ce-4948-aee5-eccb2c155cd7",
+              "queueMessageSender": "c6a89b2d-59bc-44d0-9896-0f6e12d7b80a",
+              "queueMessageProcessor": "8a0f0c08-91a1-4084-bc3d-661d67233fed",
+              "queueDataReader": "19e7f393-937e-4f77-808e-94535e297925",
+              "blobDataContributor": "ba92f5b4-2d11-453d-a403-e96b0029c9fe",
+              "blobDelegator": "db58b8e5-c6ad-4a2a-8342-4190687cbf4a"
+            },
+            "githubEnabled": "[greater(parameters('githubAppId'), 0)]",
+            "gitlabEnabled": "[not(empty(parameters('gitlabBaseUrl')))]",
+            "oidcEnabled": "[not(empty(parameters('oidcIssuer')))]",
+            "hasOidcClientSecret": "[and(variables('oidcEnabled'), parameters('oidcConfidentialClient'))]",
+            "secretNames": {
+              "adminToken": "auth-2fadmin-2dtoken",
+              "sessionKeys": "auth-2fsession-2dkeys",
+              "oidcClientSecret": "auth-2foidc-2dclient-2dsecret"
+            },
+            "ciSecretNames": "[concat(if(variables('githubEnabled'), createArray('github-2fprivate-2dkey', 'github-2fwebhook-2dsecret'), createArray()), if(variables('gitlabEnabled'), createArray('gitlab-2fapi-2dtoken', 'gitlab-2fwebhook-2dsecret'), createArray()), if(parameters('buildkiteEnabled'), createArray('buildkite-2fwebhook-2dsecret', 'buildkite-2fagent-2dtoken', 'buildkite-2fapi-2dtoken'), createArray()))]",
+            "writableSecretNames": "[if(equals(parameters('keyMode'), 'script'), concat(createArray(variables('secretNames').sessionKeys), variables('ciSecretNames')), if(empty(parameters('sessionKey')), createArray(), createArray(variables('secretNames').sessionKeys)))]",
+            "useRegistry": "[not(empty(parameters('registryServer')))]",
+            "useCa": "[not(empty(parameters('azureCaPem')))]",
+            "images": "[union(if(empty(parameters('runnerImageX64')), createObject(), createObject('ubuntu24-full-x64', createObject('azure', parameters('runnerImageX64')))), if(empty(parameters('runnerImageArm64')), createObject(), createObject('ubuntu24-full-arm64', createObject('azure', parameters('runnerImageArm64')))))]",
+            "ci": "[union(if(variables('githubEnabled'), createObject('github', union(createObject('appID', parameters('githubAppId')), if(empty(parameters('githubClientId')), createObject(), createObject('clientID', parameters('githubClientId'))))), createObject()), if(variables('gitlabEnabled'), createObject('gitlab', createObject('baseURL', parameters('gitlabBaseUrl'))), createObject()), if(parameters('buildkiteEnabled'), createObject('buildkite', createObject()), createObject()))]",
+            "auth": "[union(createObject('adminTokenSecretName', 'auth/admin-token', 'sessionKeySecretName', 'auth/session-keys'), if(variables('oidcEnabled'), union(createObject('issuer', parameters('oidcIssuer'), 'clientID', parameters('oidcClientId')), if(variables('hasOidcClientSecret'), createObject('clientSecretName', 'auth/oidc-client-secret'), createObject()), if(empty(parameters('oidcAllowedEmails')), createObject(), createObject('allowedEmails', parameters('oidcAllowedEmails'))), if(empty(parameters('oidcAllowedDomains')), createObject(), createObject('allowedDomains', parameters('oidcAllowedDomains'))), if(empty(parameters('oidcAllowedGroups')), createObject(), createObject('allowedGroups', parameters('oidcAllowedGroups')))), createObject()))]",
+            "configVolume": {
+              "name": "config",
+              "storageType": "Secret",
+              "secrets": "[concat(createArray(createObject('secretRef', 'server-config', 'path', 'server.yaml')), if(variables('useCa'), createArray(createObject('secretRef', 'azure-ca', 'path', 'azure-ca.pem')), createArray()))]"
+            },
+            "registries": "[if(variables('useRegistry'), createArray(createObject('server', parameters('registryServer'), 'username', parameters('registryUsername'), 'passwordSecretRef', 'registry-password')), createArray())]"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+              "apiVersion": "2023-01-31",
+              "name": "[variables('names').serverIdentity]",
+              "location": "[parameters('location')]"
+            },
+            {
+              "condition": "[equals(parameters('keyMode'), 'script')]",
+              "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+              "apiVersion": "2023-01-31",
+              "name": "[variables('names').bootstrapIdentity]",
+              "location": "[parameters('location')]"
+            },
+            {
+              "condition": "[parameters('enableLogs')]",
+              "type": "Microsoft.OperationalInsights/workspaces",
+              "apiVersion": "2023-09-01",
+              "name": "[variables('names').logs]",
+              "location": "[parameters('location')]",
+              "properties": {
+                "sku": {
+                  "name": "PerGB2018"
+                },
+                "retentionInDays": 30
+              }
+            },
+            {
+              "type": "Microsoft.DocumentDB/databaseAccounts",
+              "apiVersion": "2024-11-15",
+              "name": "[variables('names').cosmos]",
+              "location": "[parameters('location')]",
+              "kind": "GlobalDocumentDB",
+              "properties": {
+                "databaseAccountOfferType": "Standard",
+                "capabilities": [
+                  {
+                    "name": "EnableServerless"
+                  }
+                ],
+                "consistencyPolicy": {
+                  "defaultConsistencyLevel": "Session"
+                },
+                "locations": [
+                  {
+                    "locationName": "[parameters('location')]",
+                    "failoverPriority": 0,
+                    "isZoneRedundant": false
+                  }
+                ],
+                "disableLocalAuth": true,
+                "minimalTlsVersion": "Tls12",
+                "publicNetworkAccess": "Enabled"
+              }
+            },
+            {
+              "type": "Microsoft.DocumentDB/databaseAccounts/sqlDatabases",
+              "apiVersion": "2024-11-15",
+              "name": "[format('{0}/{1}', variables('names').cosmos, variables('names').database)]",
+              "properties": {
+                "resource": {
+                  "id": "[variables('names').database]"
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos)]"
+              ]
+            },
+            {
+              "copy": {
+                "name": "containers",
+                "count": "[length(createArray('jobs', 'instances', 'settings'))]"
+              },
+              "type": "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers",
+              "apiVersion": "2024-11-15",
+              "name": "[format('{0}/{1}/{2}', variables('names').cosmos, variables('names').database, createArray('jobs', 'instances', 'settings')[copyIndex()])]",
+              "properties": {
+                "resource": {
+                  "id": "[createArray('jobs', 'instances', 'settings')[copyIndex()]]",
+                  "partitionKey": {
+                    "kind": "Hash",
+                    "paths": [
+                      "/pk"
+                    ],
+                    "version": 2
+                  },
+                  "indexingPolicy": {
+                    "automatic": true,
+                    "indexingMode": "consistent",
+                    "includedPaths": [
+                      {
+                        "path": "/orgId/?"
+                      },
+                      {
+                        "path": "/state/?"
+                      },
+                      {
+                        "path": "/ord/?"
+                      }
+                    ],
+                    "excludedPaths": [
+                      {
+                        "path": "/*"
+                      }
+                    ]
+                  }
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.DocumentDB/databaseAccounts/sqlDatabases', variables('names').cosmos, variables('names').database)]"
+              ]
+            },
+            {
+              "type": "Microsoft.DocumentDB/databaseAccounts/sqlRoleDefinitions",
+              "apiVersion": "2024-11-15",
+              "name": "[format('{0}/{1}', variables('names').cosmos, guid(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), 'spotlane-server-data'))]",
+              "properties": {
+                "roleName": "Spotlane server data access",
+                "type": "CustomRole",
+                "assignableScopes": [
+                  "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos)]"
+                ],
+                "permissions": [
+                  {
+                    "dataActions": [
+                      "Microsoft.DocumentDB/databaseAccounts/readMetadata",
+                      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/create",
+                      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/read",
+                      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/replace",
+                      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/executeQuery",
+                      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/readChangeFeed"
+                    ]
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos)]"
+              ]
+            },
+            {
+              "type": "Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments",
+              "apiVersion": "2024-11-15",
+              "name": "[format('{0}/{1}', variables('names').cosmos, guid(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), resourceId('Microsoft.DocumentDB/databaseAccounts/sqlRoleDefinitions', variables('names').cosmos, guid(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), 'spotlane-server-data')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity)))]",
+              "properties": {
+                "roleDefinitionId": "[resourceId('Microsoft.DocumentDB/databaseAccounts/sqlRoleDefinitions', variables('names').cosmos, guid(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), 'spotlane-server-data'))]",
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), '2023-01-31').principalId]",
+                "scope": "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos)]"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos)]",
+                "[resourceId('Microsoft.DocumentDB/databaseAccounts/sqlRoleDefinitions', variables('names').cosmos, guid(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), 'spotlane-server-data'))]",
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity)]"
+              ]
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts",
+              "apiVersion": "2024-01-01",
+              "name": "[variables('names').storage]",
+              "location": "[parameters('location')]",
+              "kind": "StorageV2",
+              "sku": {
+                "name": "Standard_LRS"
+              },
+              "properties": {
+                "accessTier": "Hot",
+                "allowSharedKeyAccess": false,
+                "defaultToOAuthAuthentication": true,
+                "allowBlobPublicAccess": false,
+                "minimumTlsVersion": "TLS1_2",
+                "supportsHttpsTrafficOnly": true,
+                "publicNetworkAccess": "Enabled"
+              }
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts/queueServices",
+              "apiVersion": "2024-01-01",
+              "name": "[format('{0}/{1}', variables('names').storage, 'default')]",
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts', variables('names').storage)]"
+              ]
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts/queueServices/queues",
+              "apiVersion": "2024-01-01",
+              "name": "[format('{0}/{1}/{2}', variables('names').storage, 'default', variables('names').queue)]",
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts/queueServices', variables('names').storage, 'default')]"
+              ]
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts/blobServices",
+              "apiVersion": "2024-01-01",
+              "name": "[format('{0}/{1}', variables('names').storage, 'default')]",
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts', variables('names').storage)]"
+              ]
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+              "apiVersion": "2024-01-01",
+              "name": "[format('{0}/{1}/{2}', variables('names').storage, 'default', variables('names').blobContainer)]",
+              "properties": {
+                "publicAccess": "None"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('names').storage, 'default')]"
+              ]
+            },
+            {
+              "type": "Microsoft.KeyVault/vaults",
+              "apiVersion": "2024-11-01",
+              "name": "[variables('names').keyVault]",
+              "location": "[parameters('location')]",
+              "properties": {
+                "tenantId": "[subscription().tenantId]",
+                "sku": {
+                  "family": "A",
+                  "name": "standard"
+                },
+                "enableRbacAuthorization": true,
+                "enableSoftDelete": true,
+                "softDeleteRetentionInDays": 7,
+                "publicNetworkAccess": "Enabled"
+              }
+            },
+            {
+              "condition": "[equals(parameters('keyMode'), 'provided')]",
+              "type": "Microsoft.KeyVault/vaults/secrets",
+              "apiVersion": "2024-11-01",
+              "name": "[format('{0}/{1}', variables('names').keyVault, 'token-2dkey')]",
+              "properties": {
+                "value": "[parameters('tokenKey')]",
+                "contentType": "text/plain; charset=utf-8"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault)]"
+              ]
+            },
+            {
+              "condition": "[equals(parameters('keyMode'), 'provided')]",
+              "type": "Microsoft.KeyVault/vaults/secrets",
+              "apiVersion": "2024-11-01",
+              "name": "[format('{0}/{1}', variables('names').keyVault, 'internal-2dkey')]",
+              "properties": {
+                "value": "[parameters('internalKey')]",
+                "contentType": "text/plain; charset=utf-8"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault)]"
+              ]
+            },
+            {
+              "condition": "[and(equals(parameters('keyMode'), 'provided'), not(empty(parameters('adminToken'))))]",
+              "type": "Microsoft.KeyVault/vaults/secrets",
+              "apiVersion": "2024-11-01",
+              "name": "[format('{0}/{1}', variables('names').keyVault, variables('secretNames').adminToken)]",
+              "properties": {
+                "value": "[parameters('adminToken')]",
+                "contentType": "text/plain; charset=utf-8"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault)]"
+              ]
+            },
+            {
+              "condition": "[and(equals(parameters('keyMode'), 'provided'), not(empty(parameters('sessionKey'))))]",
+              "type": "Microsoft.KeyVault/vaults/secrets",
+              "apiVersion": "2024-11-01",
+              "name": "[format('{0}/{1}', variables('names').keyVault, variables('secretNames').sessionKeys)]",
+              "properties": {
+                "value": "[parameters('sessionKey')]",
+                "contentType": "text/plain; charset=utf-8"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault)]"
+              ]
+            },
+            {
+              "condition": "[and(and(equals(parameters('keyMode'), 'provided'), variables('hasOidcClientSecret')), not(empty(parameters('oidcClientSecret'))))]",
+              "type": "Microsoft.KeyVault/vaults/secrets",
+              "apiVersion": "2024-11-01",
+              "name": "[format('{0}/{1}', variables('names').keyVault, variables('secretNames').oidcClientSecret)]",
+              "properties": {
+                "value": "[parameters('oidcClientSecret')]",
+                "contentType": "text/plain; charset=utf-8"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault)]"
+              ]
+            },
+            {
+              "type": "Microsoft.Authorization/roleDefinitions",
+              "apiVersion": "2022-04-01",
+              "name": "[guid(resourceGroup().id, 'spotlane-secret-writer')]",
+              "properties": {
+                "roleName": "[format('Spotlane secret writer ({0}-{1})', resourceGroup().name, parameters('suffix'))]",
+                "description": "Sets new versions of the Key Vault secrets the Spotlane server rotates or writes from the setup wizard.",
+                "type": "CustomRole",
+                "assignableScopes": [
+                  "[resourceGroup().id]"
+                ],
+                "permissions": [
+                  {
+                    "actions": [],
+                    "notActions": [],
+                    "dataActions": [
+                      "Microsoft.KeyVault/vaults/secrets/setSecret/action"
+                    ],
+                    "notDataActions": []
+                  }
+                ]
+              }
+            },
+            {
+              "copy": {
+                "name": "serverSecretWriter",
+                "count": "[length(variables('writableSecretNames'))]"
+              },
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, variables('writableSecretNames')[copyIndex()])]",
+              "name": "[guid(resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault), variables('writableSecretNames')[copyIndex()], resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), resourceId('Microsoft.Authorization/roleDefinitions', guid(resourceGroup().id, 'spotlane-secret-writer')))]",
+              "properties": {
+                "roleDefinitionId": "[resourceId('Microsoft.Authorization/roleDefinitions', guid(resourceGroup().id, 'spotlane-secret-writer'))]",
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), '2023-01-31').principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Resources/deploymentScripts', format('{0}-bootstrap-secrets', parameters('prefix')))]",
+                "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, variables('secretNames').sessionKeys)]",
+                "[resourceId('Microsoft.Authorization/roleDefinitions', guid(resourceGroup().id, 'spotlane-secret-writer'))]",
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity)]",
+                "[resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault)]"
+              ]
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault)]",
+              "name": "[guid(resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), variables('roles').keyVaultSecretsUser)]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('roles').keyVaultSecretsUser)]",
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), '2023-01-31').principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity)]",
+                "[resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault)]"
+              ]
+            },
+            {
+              "condition": "[equals(parameters('keyMode'), 'script')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault)]",
+              "name": "[guid(resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault), variables('names').bootstrapIdentity, variables('roles').keyVaultSecretsOfficer)]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('roles').keyVaultSecretsOfficer)]",
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').bootstrapIdentity), '2023-01-31').principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').bootstrapIdentity)]",
+                "[resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault)]"
+              ]
+            },
+            {
+              "condition": "[not(empty(parameters('adminPrincipalId')))]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault)]",
+              "name": "[guid(resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault), parameters('adminPrincipalId'), variables('roles').keyVaultSecretsOfficer)]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('roles').keyVaultSecretsOfficer)]",
+                "principalId": "[parameters('adminPrincipalId')]",
+                "principalType": "[parameters('adminPrincipalType')]"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault)]"
+              ]
+            },
+            {
+              "copy": {
+                "name": "queueRoles",
+                "count": "[length(createArray(variables('roles').queueMessageSender, variables('roles').queueMessageProcessor, variables('roles').queueDataReader))]"
+              },
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts/queueServices/queues', variables('names').storage, 'default', variables('names').queue)]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts/queueServices/queues', variables('names').storage, 'default', variables('names').queue), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), createArray(variables('roles').queueMessageSender, variables('roles').queueMessageProcessor, variables('roles').queueDataReader)[copyIndex()])]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', createArray(variables('roles').queueMessageSender, variables('roles').queueMessageProcessor, variables('roles').queueDataReader)[copyIndex()])]",
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), '2023-01-31').principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts/queueServices/queues', variables('names').storage, 'default', variables('names').queue)]",
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity)]"
+              ]
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('names').storage, 'default', variables('names').blobContainer)]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('names').storage, 'default', variables('names').blobContainer), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), variables('roles').blobDataContributor)]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('roles').blobDataContributor)]",
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), '2023-01-31').principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('names').storage, 'default', variables('names').blobContainer)]",
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity)]"
+              ]
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts', variables('names').storage)]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), variables('roles').blobDelegator)]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('roles').blobDelegator)]",
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), '2023-01-31').principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity)]",
+                "[resourceId('Microsoft.Storage/storageAccounts', variables('names').storage)]"
+              ]
+            },
+            {
+              "condition": "[equals(parameters('keyMode'), 'script')]",
+              "type": "Microsoft.Resources/deploymentScripts",
+              "apiVersion": "2023-08-01",
+              "name": "[format('{0}-bootstrap-secrets', parameters('prefix'))]",
+              "location": "[parameters('location')]",
+              "kind": "AzureCLI",
+              "identity": {
+                "type": "UserAssigned",
+                "userAssignedIdentities": {
+                  "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').bootstrapIdentity))]": {}
+                }
+              },
+              "properties": {
+                "azCliVersion": "2.89.1",
+                "forceUpdateTag": "[parameters('scriptRunTag')]",
+                "retentionInterval": "PT1H",
+                "cleanupPreference": "OnSuccess",
+                "timeout": "PT30M",
+                "scriptContent": "[variables('$fxv#0')]",
+                "environmentVariables": "[concat(createArray(createObject('name', 'VAULT', 'value', variables('names').keyVault), createObject('name', 'GENERATE_KEYS', 'value', 'true'), createObject('name', 'GITHUB_ENABLED', 'value', if(variables('githubEnabled'), 'true', 'false')), createObject('name', 'GITLAB_ENABLED', 'value', if(variables('gitlabEnabled'), 'true', 'false')), createObject('name', 'BUILDKITE_ENABLED', 'value', if(parameters('buildkiteEnabled'), 'true', 'false')), createObject('name', 'OIDC_CLIENT_SECRET_ENABLED', 'value', if(variables('hasOidcClientSecret'), 'true', 'false'))), filter(createArray(createObject('name', 'GITHUB_PRIVATE_KEY', 'secureValue', parameters('githubPrivateKey')), createObject('name', 'GITHUB_WEBHOOK_SECRET', 'secureValue', parameters('githubWebhookSecret')), createObject('name', 'GITLAB_API_TOKEN', 'secureValue', parameters('gitlabApiToken')), createObject('name', 'GITLAB_WEBHOOK_SECRET', 'secureValue', parameters('gitlabWebhookSecret')), createObject('name', 'BUILDKITE_WEBHOOK_SECRET', 'secureValue', parameters('buildkiteWebhookSecret')), createObject('name', 'BUILDKITE_AGENT_TOKEN', 'secureValue', parameters('buildkiteAgentToken')), createObject('name', 'BUILDKITE_API_TOKEN', 'secureValue', parameters('buildkiteApiToken')), createObject('name', 'OIDC_CLIENT_SECRET', 'secureValue', parameters('oidcClientSecret'))), lambda('e', not(empty(lambdaVariables('e').secureValue)))))]"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').bootstrapIdentity)]",
+                "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault), variables('names').bootstrapIdentity, variables('roles').keyVaultSecretsOfficer))]",
+                "[resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault)]"
+              ]
+            },
+            {
+              "type": "Microsoft.App/managedEnvironments",
+              "apiVersion": "2025-01-01",
+              "name": "[variables('names').environment]",
+              "location": "[parameters('location')]",
+              "properties": {
+                "workloadProfiles": [
+                  {
+                    "name": "Consumption",
+                    "workloadProfileType": "Consumption"
+                  }
+                ],
+                "appLogsConfiguration": "[if(parameters('enableLogs'), createObject('destination', 'log-analytics', 'logAnalyticsConfiguration', createObject('customerId', reference(resourceId('Microsoft.OperationalInsights/workspaces', variables('names').logs), '2023-09-01').customerId, 'sharedKey', listKeys(resourceId('Microsoft.OperationalInsights/workspaces', variables('names').logs), '2023-09-01').primarySharedKey)), createObject('destination', null()))]"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.OperationalInsights/workspaces', variables('names').logs)]"
+              ]
+            },
+            {
+              "type": "Microsoft.App/containerApps",
+              "apiVersion": "2025-01-01",
+              "name": "[variables('names').app]",
+              "location": "[parameters('location')]",
+              "identity": {
+                "type": "UserAssigned",
+                "userAssignedIdentities": {
+                  "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity))]": {}
+                }
+              },
+              "properties": {
+                "environmentId": "[resourceId('Microsoft.App/managedEnvironments', variables('names').environment)]",
+                "workloadProfileName": "Consumption",
+                "configuration": {
+                  "activeRevisionsMode": "Single",
+                  "ingress": {
+                    "external": true,
+                    "targetPort": 8080,
+                    "transport": "auto",
+                    "allowInsecure": false
+                  },
+                  "secrets": "[concat(createArray(createObject('name', 'server-config', 'value', string(createObject('controlPlaneURL', if(empty(parameters('controlPlaneUrl')), format('https://{0}.{1}', variables('names').app, reference(resourceId('Microsoft.App/managedEnvironments', variables('names').environment), '2025-01-01').defaultDomain), parameters('controlPlaneUrl')), 'platform', createObject('kind', 'azure', 'azure', createObject('cosmosEndpoint', reference(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), '2024-11-15').documentEndpoint, 'cosmosDatabase', variables('names').database, 'queueServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.queue, 'queueName', variables('names').queue, 'keyVaultURL', reference(resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault), '2024-11-01').vaultUri, 'blobServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.blob, 'blobContainer', variables('names').blobContainer)), 'clouds', createObject('azure', createObject('regions', createArray(parameters('runnerLocation')), 'subscriptionID', subscription().subscriptionId, 'resourceGroup', parameters('runnerResourceGroupName'), 'networks', createObject(format('{0}', parameters('runnerLocation')), createObject('subnetID', parameters('runnerSubnetId'))), 'sshPublicKey', parameters('runnerSshPublicKey'), 'osDiskType', parameters('runnerOsDiskType'))), 'ci', variables('ci'), 'identity', union(createObject('azureSubscriptions', createArray(subscription().subscriptionId)), if(variables('useCa'), createObject('azureCAFile', '/etc/spotlane/azure-ca.pem'), createObject())), 'auth', variables('auth'), 'images', variables('images'), 'scheduler', createObject('defaultOrg', parameters('defaultOrg')))))), if(variables('useCa'), createArray(createObject('name', 'azure-ca', 'value', parameters('azureCaPem'))), createArray()), if(variables('useRegistry'), createArray(createObject('name', 'registry-password', 'value', parameters('registryPassword'))), createArray()))]",
+                  "registries": "[variables('registries')]"
+                },
+                "template": {
+                  "terminationGracePeriodSeconds": 60,
+                  "containers": [
+                    {
+                      "name": "server",
+                      "image": "[parameters('serverImage')]",
+                      "env": [
+                        {
+                          "name": "AZURE_CLIENT_ID",
+                          "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), '2023-01-31').clientId]"
+                        },
+                        {
+                          "name": "SPOTLANE_SERVER_CONFIG",
+                          "value": "/etc/spotlane/server.yaml"
+                        }
+                      ],
+                      "resources": {
+                        "cpu": "[json('0.25')]",
+                        "memory": "0.5Gi"
+                      },
+                      "volumeMounts": [
+                        {
+                          "volumeName": "config",
+                          "mountPath": "/etc/spotlane"
+                        }
+                      ],
+                      "probes": [
+                        {
+                          "type": "Readiness",
+                          "httpGet": {
+                            "path": "/healthz",
+                            "port": 8080
+                          },
+                          "periodSeconds": 10
+                        }
+                      ]
+                    }
+                  ],
+                  "volumes": [
+                    "[variables('configVolume')]"
+                  ],
+                  "scale": {
+                    "minReplicas": 0,
+                    "maxReplicas": "[parameters('maxReplicas')]",
+                    "rules": [
+                      {
+                        "name": "http",
+                        "http": {
+                          "metadata": {
+                            "concurrentRequests": "50"
+                          }
+                        }
+                      },
+                      {
+                        "name": "queue",
+                        "custom": {
+                          "type": "azure-queue",
+                          "metadata": {
+                            "accountName": "[variables('names').storage]",
+                            "queueName": "[variables('names').queue]",
+                            "queueLength": "[string(parameters('queueLengthPerReplica'))]"
+                          },
+                          "identity": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity)]"
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              "dependsOn": [
+                "[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('names').storage, 'default', variables('names').blobContainer), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('names').storage, 'default', variables('names').blobContainer), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), variables('roles').blobDataContributor))]",
+                "[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), variables('roles').blobDelegator))]",
+                "[resourceId('Microsoft.Resources/deploymentScripts', format('{0}-bootstrap-secrets', parameters('prefix')))]",
+                "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos)]",
+                "[resourceId('Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments', variables('names').cosmos, guid(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), resourceId('Microsoft.DocumentDB/databaseAccounts/sqlRoleDefinitions', variables('names').cosmos, guid(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), 'spotlane-server-data')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity)))]",
+                "[resourceId('Microsoft.App/managedEnvironments', variables('names').environment)]",
+                "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, variables('secretNames').adminToken)]",
+                "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, 'internal-2dkey')]",
+                "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, variables('secretNames').oidcClientSecret)]",
+                "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, variables('secretNames').sessionKeys)]",
+                "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, 'token-2dkey')]",
+                "queueRoles",
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity)]",
+                "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), variables('roles').keyVaultSecretsUser))]",
+                "serverSecretWriter",
+                "[resourceId('Microsoft.Storage/storageAccounts', variables('names').storage)]",
+                "[resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault)]"
+              ]
+            },
+            {
+              "condition": "[parameters('enableTickJob')]",
+              "type": "Microsoft.App/jobs",
+              "apiVersion": "2025-01-01",
+              "name": "[variables('names').tickJob]",
+              "location": "[parameters('location')]",
+              "identity": {
+                "type": "UserAssigned",
+                "userAssignedIdentities": {
+                  "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity))]": {}
+                }
+              },
+              "properties": {
+                "environmentId": "[resourceId('Microsoft.App/managedEnvironments', variables('names').environment)]",
+                "workloadProfileName": "Consumption",
+                "configuration": {
+                  "triggerType": "Schedule",
+                  "scheduleTriggerConfig": {
+                    "cronExpression": "* * * * *",
+                    "parallelism": 1,
+                    "replicaCompletionCount": 1
+                  },
+                  "replicaTimeout": 55,
+                  "replicaRetryLimit": 0,
+                  "secrets": "[concat(createArray(createObject('name', 'server-config', 'value', string(createObject('controlPlaneURL', if(empty(parameters('controlPlaneUrl')), format('https://{0}.{1}', variables('names').app, reference(resourceId('Microsoft.App/managedEnvironments', variables('names').environment), '2025-01-01').defaultDomain), parameters('controlPlaneUrl')), 'platform', createObject('kind', 'azure', 'azure', createObject('cosmosEndpoint', reference(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), '2024-11-15').documentEndpoint, 'cosmosDatabase', variables('names').database, 'queueServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.queue, 'queueName', variables('names').queue, 'keyVaultURL', reference(resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault), '2024-11-01').vaultUri, 'blobServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.blob, 'blobContainer', variables('names').blobContainer)), 'clouds', createObject('azure', createObject('regions', createArray(parameters('runnerLocation')), 'subscriptionID', subscription().subscriptionId, 'resourceGroup', parameters('runnerResourceGroupName'), 'networks', createObject(format('{0}', parameters('runnerLocation')), createObject('subnetID', parameters('runnerSubnetId'))), 'sshPublicKey', parameters('runnerSshPublicKey'), 'osDiskType', parameters('runnerOsDiskType'))), 'ci', variables('ci'), 'identity', union(createObject('azureSubscriptions', createArray(subscription().subscriptionId)), if(variables('useCa'), createObject('azureCAFile', '/etc/spotlane/azure-ca.pem'), createObject())), 'auth', variables('auth'), 'images', variables('images'), 'scheduler', createObject('defaultOrg', parameters('defaultOrg')))))), if(variables('useCa'), createArray(createObject('name', 'azure-ca', 'value', parameters('azureCaPem'))), createArray()), if(variables('useRegistry'), createArray(createObject('name', 'registry-password', 'value', parameters('registryPassword'))), createArray()))]",
+                  "registries": "[variables('registries')]"
+                },
+                "template": {
+                  "containers": [
+                    {
+                      "name": "tick",
+                      "image": "[parameters('serverImage')]",
+                      "args": [
+                        "tick",
+                        "-config",
+                        "/etc/spotlane/server.yaml",
+                        "-timeout",
+                        "50s"
+                      ],
+                      "env": [
+                        {
+                          "name": "AZURE_CLIENT_ID",
+                          "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), '2023-01-31').clientId]"
+                        },
+                        {
+                          "name": "SPOTLANE_SERVER_CONFIG",
+                          "value": "/etc/spotlane/server.yaml"
+                        }
+                      ],
+                      "resources": {
+                        "cpu": "[json('0.25')]",
+                        "memory": "0.5Gi"
+                      },
+                      "volumeMounts": [
+                        {
+                          "volumeName": "config",
+                          "mountPath": "/etc/spotlane"
+                        }
+                      ]
+                    }
+                  ],
+                  "volumes": [
+                    "[variables('configVolume')]"
+                  ]
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.App/containerApps', variables('names').app)]",
+                "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos)]",
+                "[resourceId('Microsoft.App/managedEnvironments', variables('names').environment)]",
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity)]",
+                "[resourceId('Microsoft.Storage/storageAccounts', variables('names').storage)]",
+                "[resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault)]"
+              ]
+            }
+          ],
+          "outputs": {
+            "serverPrincipalId": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), '2023-01-31').principalId]"
+            },
+            "controlPlaneUrl": {
+              "type": "string",
+              "value": "[if(empty(parameters('controlPlaneUrl')), format('https://{0}.{1}', variables('names').app, reference(resourceId('Microsoft.App/managedEnvironments', variables('names').environment), '2025-01-01').defaultDomain), parameters('controlPlaneUrl'))]"
+            },
+            "keyVaultName": {
+              "type": "string",
+              "value": "[variables('names').keyVault]"
+            },
+            "adminTokenSecretName": {
+              "type": "string",
+              "value": "[variables('secretNames').adminToken]"
+            },
+            "oidcRedirectUri": {
+              "type": "string",
+              "value": "[format('{0}/auth/callback', if(empty(parameters('controlPlaneUrl')), format('https://{0}.{1}', variables('names').app, reference(resourceId('Microsoft.App/managedEnvironments', variables('names').environment), '2025-01-01').defaultDomain), parameters('controlPlaneUrl')))]"
+            },
+            "containerAppName": {
+              "type": "string",
+              "value": "[variables('names').app]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[subscriptionResourceId('Microsoft.Resources/resourceGroups', parameters('controlPlaneResourceGroupName'))]",
+        "[subscriptionResourceId('Microsoft.Resources/resourceGroups', parameters('runnerResourceGroupName'))]",
+        "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('runnerResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-runners')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "spotlane-runner-rbac",
+      "resourceGroup": "[parameters('runnerResourceGroupName')]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "principalId": {
+            "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('controlPlaneResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-control-plane'), '2025-04-01').outputs.serverPrincipalId.value]"
+          },
+          "roleNameSuffix": {
+            "value": "[parameters('controlPlaneResourceGroupName')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "3020757060296950679"
+            }
+          },
+          "parameters": {
+            "principalId": {
+              "type": "string",
+              "metadata": {
+                "description": "Principal id of the spotlane-server managed identity."
+              }
+            },
+            "roleNameSuffix": {
+              "type": "string"
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Authorization/roleDefinitions",
+              "apiVersion": "2022-04-01",
+              "name": "[guid(resourceGroup().id, 'spotlane-runner-operator')]",
+              "properties": {
+                "roleName": "[format('Spotlane runner operator ({0})', parameters('roleNameSuffix'))]",
+                "description": "Creates, lists and deletes Spotlane runner VMs, NICs and OS disks in this resource group.",
+                "type": "CustomRole",
+                "assignableScopes": [
+                  "[resourceGroup().id]"
+                ],
+                "permissions": [
+                  {
+                    "actions": [
+                      "Microsoft.Compute/virtualMachines/read",
+                      "Microsoft.Compute/virtualMachines/write",
+                      "Microsoft.Compute/virtualMachines/delete",
+                      "Microsoft.Compute/disks/read",
+                      "Microsoft.Compute/disks/write",
+                      "Microsoft.Compute/disks/delete",
+                      "Microsoft.Network/networkInterfaces/read",
+                      "Microsoft.Network/networkInterfaces/write",
+                      "Microsoft.Network/networkInterfaces/delete",
+                      "Microsoft.Network/networkInterfaces/join/action",
+                      "Microsoft.Network/virtualNetworks/subnets/join/action"
+                    ],
+                    "notActions": [],
+                    "dataActions": [],
+                    "notDataActions": []
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "name": "[guid(resourceGroup().id, resourceId('Microsoft.Authorization/roleDefinitions', guid(resourceGroup().id, 'spotlane-runner-operator')), parameters('principalId'))]",
+              "properties": {
+                "roleDefinitionId": "[resourceId('Microsoft.Authorization/roleDefinitions', guid(resourceGroup().id, 'spotlane-runner-operator'))]",
+                "principalId": "[parameters('principalId')]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Authorization/roleDefinitions', guid(resourceGroup().id, 'spotlane-runner-operator'))]"
+              ]
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('controlPlaneResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-control-plane')]",
+        "[subscriptionResourceId('Microsoft.Resources/resourceGroups', parameters('runnerResourceGroupName'))]"
+      ]
+    }
+  ],
+  "outputs": {
+    "controlPlaneUrl": {
+      "type": "string",
+      "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('controlPlaneResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-control-plane'), '2025-04-01').outputs.controlPlaneUrl.value]"
+    },
+    "githubWebhookUrl": {
+      "type": "string",
+      "value": "[format('{0}/webhooks/github', reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('controlPlaneResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-control-plane'), '2025-04-01').outputs.controlPlaneUrl.value)]"
+    },
+    "keyVaultName": {
+      "type": "string",
+      "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('controlPlaneResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-control-plane'), '2025-04-01').outputs.keyVaultName.value]"
+    },
+    "adminTokenSecretName": {
+      "type": "string",
+      "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('controlPlaneResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-control-plane'), '2025-04-01').outputs.adminTokenSecretName.value]"
+    },
+    "oidcRedirectUri": {
+      "type": "string",
+      "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('controlPlaneResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-control-plane'), '2025-04-01').outputs.oidcRedirectUri.value]"
+    },
+    "containerAppName": {
+      "type": "string",
+      "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('controlPlaneResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-control-plane'), '2025-04-01').outputs.containerAppName.value]"
+    },
+    "controlPlaneResourceGroup": {
+      "type": "string",
+      "value": "[parameters('controlPlaneResourceGroupName')]"
+    },
+    "runnerResourceGroup": {
+      "type": "string",
+      "value": "[parameters('runnerResourceGroupName')]"
+    },
+    "serverIdentityPrincipalId": {
+      "type": "string",
+      "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('controlPlaneResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-control-plane'), '2025-04-01').outputs.serverPrincipalId.value]"
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+    "DocumentIncarnation":  3,
+    "Events":  [
+                   {
+                       "EventId":  "f020ba2e-3bc0-4c40-a10b-86575a9eabd5",
+                       "EventStatus":  "Scheduled",
+                       "EventType":  "Preempt",
+                       "ResourceType":  "VirtualMachine",
+                       "Resources":  [
+                                         "octocat-runner-1"
+                                     ],
+                       "NotBefore":  "Mon, 11 Apr 2026 22:26:58 GMT",
+                       "Description":  "",
+                       "EventSource":  "Platform",
+                       "DurationInSeconds":  -1
+                   }
+               ]
+}
