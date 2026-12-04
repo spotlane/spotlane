@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: go mod tidy
+        run: |
+          go mod tidy -diff
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+      - name: agent tests as root
+        run: |
+          go test -c -race -o "$RUNNER_TEMP/agent.test" ./pkg/agent
+          cd pkg/agent && sudo "$RUNNER_TEMP/agent.test" -test.count=1
+      - name: cross-compile
+        run: |
+          make cross
+          for target in darwin/arm64 darwin/amd64 windows/amd64; do
+            GOOS="${target%/*}" GOARCH="${target#*/}" go vet ./...
+          done
+
+  infra:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: cfn-lint
+        run: pipx run cfn-lint==1.61.0 deploy/aws/template.yaml
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - name: terraform
+        working-directory: deploy/gcp
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false -input=false
+          terraform validate
+      - name: bicep
+        working-directory: deploy/azure
+        env:
+          BICEP_VERSION: v0.49.2
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/bicep" "https://github.com/Azure/bicep/releases/download/${BICEP_VERSION}/bicep-linux-x64"
+          chmod +x "$RUNNER_TEMP/bicep"
+          "$RUNNER_TEMP/bicep" lint main.bicep
+          "$RUNNER_TEMP/bicep" build main.bicep --stdout | diff -u azuredeploy.json -
+      - name: shellcheck
+        run: shellcheck -x deploy/*/scripts/*.sh
+
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-packer@v3
+        with:
+          version: 1.16.3
+      - run: make -C images check
