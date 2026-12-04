@@ -118,7 +118,7 @@ func ConvertManifest(ctx context.Context, hc *http.Client, apiBase, code string)
 	if err != nil {
 		return nil, err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if res.StatusCode != http.StatusCreated {
 		return nil, fmt.Errorf("github: manifest conversion failed: %s: %s", res.Status, strings.TrimSpace(string(body)))

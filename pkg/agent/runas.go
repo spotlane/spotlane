@@ -121,7 +121,7 @@ func walkRoot(dir string, fn func(r *os.Root, name string) error) error {
 	if err != nil {
 		return fmt.Errorf("agent: %w", err)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	return fs.WalkDir(root.FS(), ".", func(name string, _ fs.DirEntry, err error) error {
 		if err != nil {
 			return fmt.Errorf("agent: %w", err)

@@ -34,7 +34,7 @@ func ExtractFile(src, dest string, maxBytes int64) error {
 	if err != nil {
 		return fmt.Errorf("archive: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	return Extract(f, dest, maxBytes)
 }
 
@@ -55,7 +55,7 @@ func Extract(f *os.File, dest string, maxBytes int64) error {
 	if err != nil {
 		return fmt.Errorf("archive: %w", err)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	switch {
 	case bytes.HasPrefix(head, magicGzip):
 		return ExtractTarGz(bufio.NewReader(f), root, maxBytes)
@@ -122,7 +122,7 @@ func writeFile(root *os.Root, name string, mode fs.FileMode, src io.Reader, b *b
 		return fmt.Errorf("archive: %w", err)
 	}
 	if err := b.copy(f, src); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	if err := f.Close(); err != nil {
@@ -136,7 +136,7 @@ func ExtractTarGz(r io.Reader, root *os.Root, maxBytes int64) error {
 	if err != nil {
 		return fmt.Errorf("archive: %w", err)
 	}
-	defer gz.Close()
+	defer func() { _ = gz.Close() }()
 	return ExtractTar(gz, root, maxBytes)
 }
 
@@ -228,7 +228,7 @@ func ExtractZip(r io.ReaderAt, size int64, root *os.Root, maxBytes int64) error 
 				return fmt.Errorf("archive: %w", err)
 			}
 			target, err := io.ReadAll(io.LimitReader(rc, 4096))
-			rc.Close()
+			_ = rc.Close()
 			if err != nil {
 				return fmt.Errorf("archive: %w", err)
 			}
@@ -253,7 +253,7 @@ func ExtractZip(r io.ReaderAt, size int64, root *os.Root, maxBytes int64) error 
 				perm = 0o644
 			}
 			err = writeFile(root, name, perm, rc, b)
-			rc.Close()
+			_ = rc.Close()
 			if err != nil {
 				return err
 			}

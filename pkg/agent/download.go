@@ -67,7 +67,7 @@ func (d *Downloader) Fetch(ctx context.Context, rawURL, wantSHA256, dest string)
 		return fmt.Errorf("agent: runner sha256 %q is not a hex sha256 digest", wantSHA256)
 	}
 	if f := d.cached(want); f != nil {
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		return archive.Extract(f, dest, d.MaxExtracted)
 	}
 	if d.HTTP == nil {
@@ -83,8 +83,8 @@ func (d *Downloader) Fetch(ctx context.Context, rawURL, wantSHA256, dest string)
 	if err != nil {
 		return fmt.Errorf("agent: %w", err)
 	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	defer func() { _ = tmp.Close() }()
 
 	var sum []byte
 	err = d.Retry.Do(ctx, func(ctx context.Context) error {
@@ -128,18 +128,18 @@ func (d *Downloader) cached(want []byte) *os.File {
 	}
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() {
-		f.Close()
+		_ = f.Close()
 		log.Warn("runner cache entry is not a regular file", "path", p)
 		return nil
 	}
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
-		f.Close()
+		_ = f.Close()
 		log.Warn("runner cache unreadable", "path", p, "err", err)
 		return nil
 	}
 	if sum := h.Sum(nil); !bytes.Equal(sum, want) {
-		f.Close()
+		_ = f.Close()
 		log.Warn("runner cache checksum mismatch, downloading", "path", p, "got", hex.EncodeToString(sum))
 		return nil
 	}
@@ -156,7 +156,7 @@ func (d *Downloader) get(ctx context.Context, u string, w io.Writer) ([]byte, er
 	if err != nil {
 		return nil, fmt.Errorf("agent: runner download: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 {
 		err := fmt.Errorf("agent: runner download: status %d", resp.StatusCode)
 		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout {
