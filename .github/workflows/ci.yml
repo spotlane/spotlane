@@ -51,15 +51,16 @@ jobs:
     env:
       CFN_LINT_VERSION: 1.61.0
       BICEP_VERSION: v0.49.2
-      TOOLS: ${{ github.workspace }}/../infra-tools
-      TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/../infra-tools/terraform-plugins
     steps:
       - uses: actions/checkout@v7
       - id: runner-image
-        run: echo "id=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "id=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
+          echo "TOOLS=$HOME/infra-tools" >> "$GITHUB_ENV"
+          echo "TF_PLUGIN_CACHE_DIR=$HOME/infra-tools/terraform-plugins" >> "$GITHUB_ENV"
       - uses: actions/cache@v6
         with:
-          path: ${{ env.TOOLS }}
+          path: ~/infra-tools
           key: infra-tools-v1-${{ steps.runner-image.outputs.id }}-cfn-lint-${{ env.CFN_LINT_VERSION }}-bicep-${{ env.BICEP_VERSION }}-${{ hashFiles('deploy/gcp/.terraform.lock.hcl') }}
       - name: install tools
         run: |
