@@ -31,7 +31,7 @@ func runGitHubApp(args []string) error {
 	repoRunners := fs.Bool("repo-runners", false, "also request administration:write for repo-level runners (personal accounts)")
 	public := fs.Bool("public", false, "allow installation by other accounts (Spotlane Cloud only)")
 	out := fs.String("out", "spotlane-github-app.json", "where `create` writes the app credentials (mode 0600)")
-	fs.Parse(args[1:])
+	_ = fs.Parse(args[1:])
 
 	if *name == "" && *org != "" {
 		*name = "Spotlane (" + *org + ")"
@@ -73,16 +73,18 @@ var donePage = template.Must(template.New("done").Parse(`<!doctype html>
 <p>You can close this tab.</p>
 </body></html>`))
 
-func createGitHubApp(org string, opts github.ManifestOptions, out string) error {
+func createGitHubApp(org string, opts github.ManifestOptions, out string) (err error) {
 	f, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("credentials file: %w (refusing to overwrite)", err)
 	}
 	written := false
 	defer func() {
-		f.Close()
+		if cerr := f.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
 		if !written {
-			os.Remove(out)
+			_ = os.Remove(out)
 		}
 	}()
 
@@ -94,7 +96,7 @@ func createGitHubApp(org string, opts github.ManifestOptions, out string) error 
 	opts.RedirectURL = local + "/callback"
 	m, err := github.BuildManifest(opts)
 	if err != nil {
-		ln.Close()
+		_ = ln.Close()
 		return err
 	}
 	manifestJSON, _ := json.Marshal(m)
@@ -114,7 +116,7 @@ func createGitHubApp(org string, opts github.ManifestOptions, out string) error 
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
-		createPage.Execute(w, map[string]string{"Action": github.NewAppURL(org, state), "Manifest": string(manifestJSON)})
+		_ = createPage.Execute(w, map[string]string{"Action": github.NewAppURL(org, state), "Manifest": string(manifestJSON)})
 	})
 	var mu sync.Mutex
 	mux.HandleFunc("GET /callback", func(w http.ResponseWriter, r *http.Request) {
@@ -138,15 +140,19 @@ func createGitHubApp(org string, opts github.ManifestOptions, out string) error 
 			return
 		}
 		written = true
-		donePage.Execute(w, creds)
+		_ = donePage.Execute(w, creds)
 		fmt.Fprintf(os.Stderr, "\nCreated GitHub App %q (id %d, owner %s).\nCredentials written to %s — store them in your secret manager and delete the file.\nInstall it: https://github.com/apps/%s/installations/new\n",
 			creds.Name, creds.ID, creds.Owner.Login, out, creds.Slug)
 		finish(nil)
 	})
 
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	go srv.Serve(ln)
-	defer srv.Shutdown(context.Background())
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			finish(err)
+		}
+	}()
+	defer func() { _ = srv.Shutdown(context.Background()) }()
 
 	fmt.Fprintf(os.Stderr, "Open %s in your browser to create the GitHub App (link valid 15 minutes).\n", local)
 	select {

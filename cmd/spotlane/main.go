@@ -59,7 +59,7 @@ func runImport(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	cfg, warns, err := config.ImportRunsOn(f)
 	for _, w := range warns {
 		fmt.Fprintln(os.Stderr, "warning:", w)
@@ -80,7 +80,7 @@ func runValidate(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	cfg, err := config.Load(f)
 	if err != nil {
 		return err

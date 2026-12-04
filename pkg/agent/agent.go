@@ -217,7 +217,7 @@ func (a *Agent) Run(ctx context.Context) (int, error) {
 		return 1, err
 	}
 
-	a.post(runCtx, agentapi.EventStarted, nil, "", a.policy(0, 2*time.Minute))
+	_ = a.post(runCtx, agentapi.EventStarted, nil, "", a.policy(0, 2*time.Minute))
 	log.Info("runner starting", "path", spec.Path, "args", spec.Args, "dir", spec.Dir)
 
 	code, execErr := a.Executor.Run(runCtx, spec)
@@ -343,7 +343,7 @@ func (a *Agent) post(ctx context.Context, kind agentapi.EventKind, exitCode *int
 func (a *Agent) finish(ctx context.Context, code int, reason string) {
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.FinalTimeout)
 	defer cancel()
-	a.post(fctx, agentapi.EventFinished, &code, reason, a.policy(0, a.FinalTimeout))
+	_ = a.post(fctx, agentapi.EventFinished, &code, reason, a.policy(0, a.FinalTimeout))
 }
 
 func (a *Agent) interrupted(ctx context.Context, n cloud.Notice) {
@@ -351,7 +351,7 @@ func (a *Agent) interrupted(ctx context.Context, n cloud.Notice) {
 		a.Logger.Warn("interruption notice", "cloud", n.Cloud, "kind", n.Kind, "detail", n.Detail)
 		ictx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
 		defer cancel()
-		a.post(ictx, agentapi.EventInterrupted, nil, n.Kind+": "+n.Detail, a.policy(0, 60*time.Second))
+		_ = a.post(ictx, agentapi.EventInterrupted, nil, n.Kind+": "+n.Detail, a.policy(0, 60*time.Second))
 	})
 }
 
@@ -363,7 +363,7 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C():
-			a.post(ctx, agentapi.EventHeartbeat, nil, "", a.policy(3, a.HeartbeatInterval))
+			_ = a.post(ctx, agentapi.EventHeartbeat, nil, "", a.policy(3, a.HeartbeatInterval))
 		}
 	}
 }

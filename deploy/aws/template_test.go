@@ -274,11 +274,11 @@ func (s *stack) sub(arg any) string {
 		name := text[i+2 : i+j]
 		text = text[i+j+1:]
 		if v, ok := vars[name]; ok {
-			b.WriteString(fmt.Sprint(v))
+			fmt.Fprint(&b, v)
 		} else if res, attr, ok := strings.Cut(name, "."); ok && !strings.HasPrefix(name, "AWS::") {
-			b.WriteString(fmt.Sprint(s.getAtt(res, attr)))
+			fmt.Fprint(&b, s.getAtt(res, attr))
 		} else {
-			b.WriteString(fmt.Sprint(s.ref(name)))
+			fmt.Fprint(&b, s.ref(name))
 		}
 	}
 }
