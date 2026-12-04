@@ -48,10 +48,32 @@ jobs:
   infra:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      CFN_LINT_VERSION: 1.61.0
+      BICEP_VERSION: v0.49.2
+      TOOLS: ${{ github.workspace }}/../infra-tools
+      TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/../infra-tools/terraform-plugins
     steps:
       - uses: actions/checkout@v7
+      - id: runner-image
+        run: echo "id=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: ${{ env.TOOLS }}
+          key: infra-tools-v1-${{ steps.runner-image.outputs.id }}-cfn-lint-${{ env.CFN_LINT_VERSION }}-bicep-${{ env.BICEP_VERSION }}-${{ hashFiles('deploy/gcp/.terraform.lock.hcl') }}
+      - name: install tools
+        run: |
+          mkdir -p "$TF_PLUGIN_CACHE_DIR"
+          if [ ! -x "$TOOLS/cfn-lint/bin/cfn-lint" ]; then
+            python3 -m venv "$TOOLS/cfn-lint"
+            "$TOOLS/cfn-lint/bin/pip" install -q "cfn-lint==${CFN_LINT_VERSION}"
+          fi
+          if [ ! -x "$TOOLS/bicep" ]; then
+            curl -fsSLo "$TOOLS/bicep" "https://github.com/Azure/bicep/releases/download/${BICEP_VERSION}/bicep-linux-x64"
+            chmod +x "$TOOLS/bicep"
+          fi
       - name: cfn-lint
-        run: pipx run cfn-lint==1.61.0 deploy/aws/template.yaml
+        run: '"$TOOLS/cfn-lint/bin/cfn-lint" deploy/aws/template.yaml'
       - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: 1.17.3
@@ -64,13 +86,9 @@ jobs:
           terraform validate
       - name: bicep
         working-directory: deploy/azure
-        env:
-          BICEP_VERSION: v0.49.2
         run: |
-          curl -fsSLo "$RUNNER_TEMP/bicep" "https://github.com/Azure/bicep/releases/download/${BICEP_VERSION}/bicep-linux-x64"
-          chmod +x "$RUNNER_TEMP/bicep"
-          "$RUNNER_TEMP/bicep" lint main.bicep
-          "$RUNNER_TEMP/bicep" build main.bicep --stdout | diff -u azuredeploy.json -
+          "$TOOLS/bicep" lint main.bicep
+          "$TOOLS/bicep" build main.bicep --stdout | diff -u azuredeploy.json -
       - name: shellcheck
         run: shellcheck -x deploy/*/scripts/*.sh
 
