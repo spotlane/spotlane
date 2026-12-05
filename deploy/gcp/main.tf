@@ -96,14 +96,16 @@ locals {
       platform = {
         kind = "gcp"
         gcp = {
-          projectID      = var.project_id
-          databaseID     = google_firestore_database.this.name
-          queuePath      = google_cloud_tasks_queue.messages.id
-          bucket         = google_storage_bucket.blobs.name
-          serviceAccount = google_service_account.controller.email
-          secretPrefix   = local.secret_prefix
-          internalURL    = local.internal_url
-          tickAuth       = "cloud-run-iam"
+          projectID               = var.project_id
+          databaseID              = google_firestore_database.this.name
+          queuePath               = google_cloud_tasks_queue.messages.id
+          bucket                  = google_storage_bucket.blobs.name
+          serviceAccount          = google_service_account.controller.email
+          secretPrefix            = local.secret_prefix
+          internalURL             = local.internal_url
+          tickAuth                = "cloud-run-iam"
+          internalAuth            = var.internal_auth
+          schedulerServiceAccount = google_service_account.scheduler.email
         }
       }
       clouds = {

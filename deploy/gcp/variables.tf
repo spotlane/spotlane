@@ -296,3 +296,14 @@ variable "firestore_deletion_policy" {
     error_message = "firestore_deletion_policy must be ABANDON or DELETE."
   }
 }
+
+variable "internal_auth" {
+  description = "App-side check of the Google-signed invoker token on /internal/v1/*, on top of Cloud Run IAM and HMAC. Keep \"off\" until Authorization forwarding has been verified on a deployed service."
+  type        = string
+  default     = "off"
+
+  validation {
+    condition     = contains(["off", "oidc"], var.internal_auth)
+    error_message = "internal_auth must be off or oidc."
+  }
+}

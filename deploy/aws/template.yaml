@@ -188,6 +188,9 @@ Resources:
             - { AttributeName: gsi2pk, KeyType: HASH }
             - { AttributeName: gsi2sk, KeyType: RANGE }
           Projection: { ProjectionType: ALL }
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
 
   DeadLetterQueue:
     Type: AWS::SQS::Queue
@@ -587,7 +590,7 @@ Resources:
                 Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/server.yaml"
               - Sid: Store
                 Effect: Allow
-                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:Query]
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:Query]
                 Resource: [!GetAtt Table.Arn, !Sub "${Table.Arn}/index/*"]
               - Sid: Enqueue
                 Effect: Allow

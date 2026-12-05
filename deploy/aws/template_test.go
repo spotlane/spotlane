@@ -317,6 +317,8 @@ func normalize(v any) any {
 			out = append(out, normalize(x))
 		}
 		return out
+	case bool:
+		return strconv.FormatBool(t)
 	}
 	return v
 }
@@ -340,10 +342,11 @@ func TestTableMatchesServerDefinition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var want map[string]any
-	if err := json.Unmarshal(raw, &want); err != nil {
+	var golden map[string]any
+	if err := json.Unmarshal(raw, &golden); err != nil {
 		t.Fatal(err)
 	}
+	want := normalize(golden).(map[string]any)
 	allowedExtra := map[string]bool{"TableName": true, "Tags": true}
 	for k := range props {
 		if _, ok := want[k]; !ok && !allowedExtra[k] {
@@ -721,7 +724,7 @@ func TestServerRoleIsLeastPrivilege(t *testing.T) {
 		"Logs":                         {"logs:CreateLogStream", "logs:PutLogEvents"},
 		"PullServerImage":              {"ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"},
 		"ReadConfig":                   {"ssm:GetParameter"},
-		"Store":                        {"dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"},
+		"Store":                        {"dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem"},
 		"Enqueue":                      {"sqs:SendMessage"},
 		"ConsumeQueue":                 {"sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ReceiveMessage"},
 		"Secrets":                      {"secretsmanager:GetSecretValue"},

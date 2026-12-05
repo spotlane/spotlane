@@ -17,7 +17,7 @@ control plane, not by Terraform.
 |---|---|---|
 | Cloud Run service (public) | `spotlane` | min 0 instances, invoker IAM check disabled, serves CI webhooks, agent API, UI. `SPOTLANE_ROUTES=public` |
 | Cloud Run service (internal) | `spotlane-internal` | min 0 instances, ingress internal-only, invoker IAM enforced, serves `/internal/v1/*` only. `SPOTLANE_ROUTES=internal` |
-| Firestore Native database | `(default)` | plus the 6 composite indexes below and a single-field index exemption for `body` |
+| Firestore Native database | `(default)` | plus the 12 composite indexes below, a single-field index exemption for `body` and a TTL policy on `ephemeral.expireAt` |
 | Cloud Tasks queue | `spotlane` | HTTP push to the internal service with OIDC |
 | Cloud Scheduler job | `spotlane-tick` | every minute, `POST /internal/v1/tick` on the internal service with OIDC |
 | Cloud Storage bucket | `<project>-spotlane` | uniform access, public access prevention, soft delete off, lifecycle on `telemetry/` and `bootstrap/` |
@@ -102,13 +102,16 @@ start, so the first list query does not fail for a missing index.
 | `telemetry_retention_days` / `bootstrap_retention_days` | `30` / `2` | Bucket lifecycle |
 | `deletion_protection` | `false` | Protect Cloud Run services and Firestore; also disables bucket `force_destroy` |
 | `firestore_deletion_policy` | `ABANDON` | `DELETE` lets `terraform destroy` delete the database |
+| `internal_auth` | `off` | `oidc` makes the app also verify the Google-signed invoker token on `/internal/v1/*` on top of Cloud Run IAM and HMAC. Do not enable until the live check in [Open points](#open-points) has passed |
 
 ## Firestore indexes
 
 Transcribed from `Indexes()` in `internal/platform/gcp/firestore.go` of `spotlane-server`
-(query scope `COLLECTION`, all fields ascending; Firestore appends `__name__` itself):
+(query scope `COLLECTION`; Firestore appends `__name__` itself in the direction of the last
+field). Every index exists twice: the time field ascending for oldest-first lists and descending
+(`_desc` resources) for newest-first lists; a composite index only serves its own direction.
 
-| Resource | Collection | Fields |
+| Resource | Collection | Fields (time field ascending) |
 |---|---|---|
 | `jobs_org_state_queued` | `jobs` | `orgId`, `state`, `queuedAt` |
 | `jobs_org_queued` | `jobs` | `orgId`, `queuedAt` |
@@ -117,9 +120,23 @@ Transcribed from `Indexes()` in `internal/platform/gcp/firestore.go` of `spotlan
 | `instances_org_launched` | `instances` | `orgId`, `launchedAt` |
 | `instances_state_launched` | `instances` | `state`, `launchedAt` |
 
+| Resource | Collection | Fields (time field descending) |
+|---|---|---|
+| `jobs_org_state_queued_desc` | `jobs` | `orgId`, `state`, `queuedAt` desc |
+| `jobs_org_queued_desc` | `jobs` | `orgId`, `queuedAt` desc |
+| `jobs_state_queued_desc` | `jobs` | `state`, `queuedAt` desc |
+| `instances_org_state_launched_desc` | `instances` | `orgId`, `state`, `launchedAt` desc |
+| `instances_org_launched_desc` | `instances` | `orgId`, `launchedAt` desc |
+| `instances_state_launched_desc` | `instances` | `state`, `launchedAt` desc |
+
 `body` on `jobs`, `instances` and `orgSettings` is exempted from single-field indexing (it is
 never queried), as the platform README allows. When `Indexes()` changes, this table and
 `data.tf` must change with it.
+
+`ephemeral_ttl` sets a TTL policy on `expireAt` in the `ephemeral` collection
+(`CollectionEphemeral`/`FieldExpireAt` in `internal/platform/gcp/ephemeral.go`), so Firestore
+deletes expired ephemeral entries, typically within 24 hours of expiry; the server ignores
+expired entries until then. The field is also exempted from single-field indexing.
 
 ## IAM
 
@@ -342,14 +359,16 @@ rejected by `LoadConfig`'s known-fields check).
    service can never expose an unauthenticated tick. With `tickAuth` empty or `hmac`, behaviour is
    unchanged.
 
-5. **Optional defence in depth (after a live check).** Verify the OIDC token in the app as well:
-   RS256 against `https://www.googleapis.com/oauth2/v3/certs`, `iss` `https://accounts.google.com`
-   or `accounts.google.com`, `aud` = internal URL, `email` ∈ {`platform.gcp.serviceAccount`,
-   configured scheduler account}, `email_verified == true`, `exp`/`iat` with skew. The JWKS
-   fetch/cache and claim checks in `internal/identity/gcp` can be factored out for reuse (VM
-   identity tokens carry `google.compute_engine`; invoker tokens do not, and the runner account
-   must never be accepted). Only enable after confirming on a deployed service whether Cloud Run
-   forwards `Authorization` with its signature when the IAM check is enabled.
+5. **In-app invoker-token check (implemented, off by default).** `platform.gcp.internalAuth: oidc`
+   plus `platform.gcp.schedulerServiceAccount` make the app verify the Google-signed invoker token
+   on `/internal/v1/*` as well, after the existing check: RS256 against
+   `https://www.googleapis.com/oauth2/v3/certs`, `iss` `https://accounts.google.com` or
+   `accounts.google.com`, `aud` = internal URL origin, `email` = `platform.gcp.serviceAccount` on
+   `/internal/v1/messages` and `platform.gcp.schedulerServiceAccount` on `/internal/v1/tick`,
+   `email_verified == true`, `exp`/`iat` with skew (the runner account is never accepted). The
+   installer always passes both keys; enable with `internal_auth = "oidc"` only after confirming
+   on a deployed service that Cloud Run forwards `Authorization` with its signature when the IAM
+   check is enabled.
 
 6. **Docs.** DESIGN.md §6 "Internal endpoints": record the GCP resolution (private service +
    IAM for tick, enqueue-time HMAC for messages); `internal/platform/gcp/README.md`: document
@@ -428,7 +447,7 @@ terraform destroy -var firestore_deletion_policy=DELETE
 ## Open points
 
 - The image must implement [Server changes required](#server-changes-required).
-- Option 2 (in-app OIDC check) needs a live test of `Authorization` forwarding before use.
+- The in-app invoker-token check (`internal_auth = "oidc"`) is implemented but off; it needs a live test of `Authorization` forwarding before it is enabled.
 - Whether Cloud Tasks' service agent exists immediately after enabling the API depends on
   `google_project_service_identity` (google-beta), which creates it if missing.
 - `orgConfigPath` (an org `spotlane.yml` baked into the deployment) is not wired; set org

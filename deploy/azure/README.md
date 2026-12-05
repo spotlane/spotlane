@@ -52,7 +52,11 @@ The template builds `server.yaml` as JSON (valid YAML, decoded by `app.LoadConfi
 `KnownFields`), stores it as the Container Apps secret `server-config` and mounts it with a
 `Secret` volume at `/etc/spotlane/server.yaml` (volume `secrets[].path`), the server's default
 `-config` path; `SPOTLANE_SERVER_CONFIG` is set to the same path. The optional `azureCaPem`
-becomes `/etc/spotlane/azure-ca.pem` and `identity.azureCAFile`. The app and the job mount the
+becomes `/etc/spotlane/azure-ca.pem` and `identity.azureCAFile`, a preload of the intermediate CAs
+for IMDS attested data. Without it the server fetches the issuing intermediate from the signing
+certificate's AIA `CA Issuers` URL (hosts restricted to `www.microsoft.com` and
+`caissuers.microsoft.com`, result cached; see [Attested-data intermediates](#attested-data-intermediates)).
+The app and the job mount the
 same volume. `AZURE_CLIENT_ID` is set to the user-assigned identity's client id so
 `azidentity.NewDefaultAzureCredential` picks that identity. The file contains no secrets (the SSH
 public key only); secrets stay in Key Vault and are read by the server at startup.
@@ -159,8 +163,9 @@ block, which the template always writes.
   server identity `Microsoft.Compute/galleries/images/versions/read` on it.
 - An SSH public key (`ssh-keygen -t ed25519 -f runner && cat runner.pub`); runners have no inbound
   access, keep or discard the private key.
-- The Azure intermediate CA certificates (PEM) from the Azure Certificate Authority details page
-  [azure-ca], passed as `azureCaPem`, until the server image embeds them (see server changes).
+- Optional: the Azure intermediate CA certificates (PEM) from the Azure Certificate Authority
+  details page [azure-ca], passed as `azureCaPem`, only when the server cannot reach the AIA hosts
+  (see [Attested-data intermediates](#attested-data-intermediates)).
 
 ### Portal ("Deploy to Azure")
 
@@ -170,8 +175,8 @@ block, which the template always writes.
 2. Fill `serverImage`, `runnerSshPublicKey`, the CI section (e.g. `githubAppId`,
    `githubPrivateKey`, `githubWebhookSecret` from `spotlane github-app create`, see
    `deploy/github-app`; GitLab and Buildkite: `deploy/gitlab`, `deploy/buildkite`),
-   `runnerImageX64`, `azureCaPem`, optionally `adminPrincipalId` (your object id, to manage secrets
-   later).
+   `runnerImageX64`, optionally `azureCaPem` and `adminPrincipalId` (your object id, to manage
+   secrets later).
 3. After deployment, read the outputs: `controlPlaneUrl`, `githubWebhookUrl`.
 4. If you left CI secrets empty, set them, then restart the revision:
 
@@ -233,11 +238,27 @@ URL-encoded raw URL of `azuredeploy.json`.
 | `runnerOsDiskType` | `StandardSSD_LRS` | |
 | `runnerOutbound` | `default` | `default` or `natGateway` (see Networking) |
 | `runnerVnetAddressPrefix`, `runnerSubnetAddressPrefix` | `10.80.0.0/16`, `10.80.0.0/20` | /20 = 4,091 usable addresses = concurrent runners |
-| `azureCaPem` | empty | Intermediate CA PEM bundle for IMDS attested data |
+| `azureCaPem` | empty | Optional preload of the intermediate CA PEM bundle for IMDS attested data (`identity.azureCAFile`); empty = fetched via AIA |
 | `maxReplicas` | 5 | App replica cap |
 | `queueLengthPerReplica` | 20 | KEDA `queueLength` target |
 | `enableTickJob` | true | Needs a server with `tick` |
 | `enableLogs` | true | Log Analytics workspace (30-day retention) |
+
+## Attested-data intermediates
+
+The IMDS attested document carries only the signing certificate. The server completes the chain
+by fetching the issuing intermediate from that certificate's AIA `CA Issuers` URL, enabled by
+default: only `www.microsoft.com` and `caissuers.microsoft.com` are allowed (redirects included),
+results are cached (24 h or until the certificate expires; failures for 5 min), and roots never
+come from the message or from AIA. Those URLs are plain `http`, so the control plane needs outbound
+HTTP (port 80) to both hosts; Container Apps allows it unless you add an egress firewall.
+
+- Locked-down or offline outbound: pass `azureCaPem` (the intermediates from [azure-ca]); it is
+  written to `identity.azureCAFile` and preloaded, so no fetch is needed while it covers the
+  signing certificate's issuer.
+- Sovereign clouds (Azure operated by 21Vianet) need `identity.azureAIAHosts` set to their AIA
+  hosts. The template does not expose it; pass that cloud's intermediates as `azureCaPem` instead.
+  (`identity.azureDisableAIA: true` turns fetching off; also not exposed.)
 
 ## Networking for runner VMs
 
@@ -394,9 +415,8 @@ because `app.Build` requires it.
 
 ### Other changes
 
-- Embed the Azure intermediate CA certificates in the image (like `identity/aws/certs`) and use
-  them when `identity.azureCAFile` is empty; then `azureCaPem` becomes optional. Without
-  intermediates, attested-data verification fails (identity README: AIA URLs are not followed).
+- Attested-data intermediates: done, see
+  [Attested-data intermediates](#attested-data-intermediates).
 - Optional cost: let `platform/azure.Secrets.Get` read `SPOTLANE_SECRET_<NAME>` (existing
   `app.SecretEnvName`) before Key Vault. The installer can then map secrets to env vars through
   Container Apps Key Vault references (fetched by the platform, refreshed within 30 minutes)

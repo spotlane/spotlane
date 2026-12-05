@@ -127,5 +127,11 @@ resource "google_cloud_run_v2_service" "this" {
     google_firestore_index.instances_org_state_launched,
     google_firestore_index.instances_org_launched,
     google_firestore_index.instances_state_launched,
+    google_firestore_index.jobs_org_state_queued_desc,
+    google_firestore_index.jobs_org_queued_desc,
+    google_firestore_index.jobs_state_queued_desc,
+    google_firestore_index.instances_org_state_launched_desc,
+    google_firestore_index.instances_org_launched_desc,
+    google_firestore_index.instances_state_launched_desc,
   ]
 }
