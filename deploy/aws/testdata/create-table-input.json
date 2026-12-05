@@ -69,5 +69,9 @@
       "AttributeName": "sk",
       "KeyType": "RANGE"
     }
-  ]
+  ],
+  "TimeToLiveSpecification": {
+    "AttributeName": "expiresAt",
+    "Enabled": true
+  }
 }

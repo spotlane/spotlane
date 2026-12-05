@@ -56,8 +56,8 @@ func prune(v any) any {
 	return v
 }
 
-func TestDumpCreateTableInput(t *testing.T) {
-	raw, err := json.Marshal(CreateTableInput("TABLE"))
+func pruned(t *testing.T, in any) map[string]any {
+	raw, err := json.Marshal(in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,8 +65,13 @@ func TestDumpCreateTableInput(t *testing.T) {
 	if err := json.Unmarshal(raw, &v); err != nil {
 		t.Fatal(err)
 	}
-	m := prune(v).(map[string]any)
+	return prune(v).(map[string]any)
+}
+
+func TestDumpCreateTableInput(t *testing.T) {
+	m := pruned(t, CreateTableInput("TABLE"))
 	delete(m, "TableName")
+	m["TimeToLiveSpecification"] = pruned(t, TimeToLiveInput("TABLE"))["TimeToLiveSpecification"]
 	out, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		t.Fatal(err)

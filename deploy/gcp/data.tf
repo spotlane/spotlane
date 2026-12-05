@@ -203,6 +203,15 @@ resource "google_firestore_field" "body_exemption" {
   index_config {}
 }
 
+resource "google_firestore_field" "ephemeral_ttl" {
+  database   = google_firestore_database.this.name
+  collection = "ephemeral"
+  field      = "expireAt"
+
+  ttl_config {}
+  index_config {}
+}
+
 resource "google_storage_bucket" "blobs" {
   name                        = "${var.project_id}-${var.name}"
   location                    = var.region

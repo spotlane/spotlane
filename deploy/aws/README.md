@@ -16,7 +16,7 @@ agent on VM ─▶ Function URL ─┘        ▲   ▲                  │
 |---|---|
 | `AWS::Lambda::Function` | arm64, container image from `ServerImageUri`, 60 s timeout, not in a VPC (no NAT needed). |
 | `AWS::Lambda::Url` | `AuthType: NONE`, buffered. Webhooks and agents call it. |
-| `AWS::DynamoDB::Table` | Exactly `CreateTableInput` from the server (on-demand, `pk`/`sk`, GSIs `byOrgState` and `byState`, projection `ALL`). Retained on delete. |
+| `AWS::DynamoDB::Table` | Exactly `CreateTableInput` from the server (on-demand, `pk`/`sk`, GSIs `byOrgState` and `byState`, projection `ALL`), plus TTL on `expiresAt` (the server's `TimeToLiveInput`; ephemeral entries carry it in Unix seconds and DynamoDB deletes them after expiry). Retained on delete. |
 | `AWS::SQS::Queue` ×2 | Standard queue, `DelaySeconds=0`, visibility 360 s, redrive to a DLQ after 5 receives, SSE-SQS. |
 | `AWS::Lambda::EventSourceMapping` | Queue → function, `ReportBatchItemFailures`, batch 5, no batching window, max concurrency 10. |
 | `AWS::Scheduler::Schedule` | `rate(1 minute)`, flexible window off, no retries (the next tick follows anyway). |
@@ -327,7 +327,7 @@ list.
 | Logs | `logs:CreateLogStream`, `logs:PutLogEvents` | the function's log group | Lambda runtime |
 | PullServerImage | `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer` | the repository in `ServerImageUri` | Lambda image pull |
 | ReadConfig | `ssm:GetParameter` | `/<stack>/server.yaml` | server change 1 |
-| Store | `dynamodb:GetItem`, `PutItem`, `Query` | table and its indexes | `Store` |
+| Store | `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `Query` | table and its indexes | `Store` |
 | Enqueue | `sqs:SendMessage` | queue | `Queue.Enqueue` |
 | ConsumeQueue | `sqs:ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes` | queue | event source mapping (Lambda polls with the function role) |
 | Secrets | `secretsmanager:GetSecretValue` | `secret:<stack>/*` | `Secrets.Get` |
@@ -473,7 +473,7 @@ deploy/aws/scripts/check-against-server.sh
   the OIDC template rules; the session-key generator yields base64 of at least 32 bytes; the tick payload is a pass-through event; queue settings.
 - `scripts/check-against-server.sh` needs a `spotlane-server` checkout next to this repo (or
   `SPOTLANE_SERVER_DIR`). Without writing to it, it uses `go test -overlay` to dump
-  `CreateTableInput` as JSON and to run `app.LoadConfig` on every rendered config, then diffs the
+  `CreateTableInput` plus the `TimeToLiveInput` specification as JSON and to run `app.LoadConfig` on every rendered config, then diffs the
   dump against `testdata/create-table-input.json` (`-update` rewrites it).
 
 ## References
