@@ -17,7 +17,7 @@ control plane, not by Terraform.
 |---|---|---|
 | Cloud Run service (public) | `spotlane` | min 0 instances, invoker IAM check disabled, serves CI webhooks, agent API, UI. `SPOTLANE_ROUTES=public` |
 | Cloud Run service (internal) | `spotlane-internal` | min 0 instances, ingress internal-only, invoker IAM enforced, serves `/internal/v1/*` only. `SPOTLANE_ROUTES=internal` |
-| Firestore Native database | `(default)` | plus the 6 composite indexes below and a single-field index exemption for `body` |
+| Firestore Native database | `(default)` | plus the 12 composite indexes below and a single-field index exemption for `body` |
 | Cloud Tasks queue | `spotlane` | HTTP push to the internal service with OIDC |
 | Cloud Scheduler job | `spotlane-tick` | every minute, `POST /internal/v1/tick` on the internal service with OIDC |
 | Cloud Storage bucket | `<project>-spotlane` | uniform access, public access prevention, soft delete off, lifecycle on `telemetry/` and `bootstrap/` |
@@ -106,9 +106,11 @@ start, so the first list query does not fail for a missing index.
 ## Firestore indexes
 
 Transcribed from `Indexes()` in `internal/platform/gcp/firestore.go` of `spotlane-server`
-(query scope `COLLECTION`, all fields ascending; Firestore appends `__name__` itself):
+(query scope `COLLECTION`; Firestore appends `__name__` itself in the direction of the last
+field). Every index exists twice: the time field ascending for oldest-first lists and descending
+(`_desc` resources) for newest-first lists; a composite index only serves its own direction.
 
-| Resource | Collection | Fields |
+| Resource | Collection | Fields (time field ascending) |
 |---|---|---|
 | `jobs_org_state_queued` | `jobs` | `orgId`, `state`, `queuedAt` |
 | `jobs_org_queued` | `jobs` | `orgId`, `queuedAt` |
@@ -116,6 +118,15 @@ Transcribed from `Indexes()` in `internal/platform/gcp/firestore.go` of `spotlan
 | `instances_org_state_launched` | `instances` | `orgId`, `state`, `launchedAt` |
 | `instances_org_launched` | `instances` | `orgId`, `launchedAt` |
 | `instances_state_launched` | `instances` | `state`, `launchedAt` |
+
+| Resource | Collection | Fields (time field descending) |
+|---|---|---|
+| `jobs_org_state_queued_desc` | `jobs` | `orgId`, `state`, `queuedAt` desc |
+| `jobs_org_queued_desc` | `jobs` | `orgId`, `queuedAt` desc |
+| `jobs_state_queued_desc` | `jobs` | `state`, `queuedAt` desc |
+| `instances_org_state_launched_desc` | `instances` | `orgId`, `state`, `launchedAt` desc |
+| `instances_org_launched_desc` | `instances` | `orgId`, `launchedAt` desc |
+| `instances_state_launched_desc` | `instances` | `state`, `launchedAt` desc |
 
 `body` on `jobs`, `instances` and `orgSettings` is exempted from single-field indexing (it is
 never queried), as the platform README allows. When `Indexes()` changes, this table and

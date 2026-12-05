@@ -101,6 +101,98 @@ resource "google_firestore_index" "instances_state_launched" {
   }
 }
 
+resource "google_firestore_index" "jobs_org_state_queued_desc" {
+  database   = google_firestore_database.this.name
+  collection = "jobs"
+
+  fields {
+    field_path = "orgId"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "state"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "queuedAt"
+    order      = "DESCENDING"
+  }
+}
+
+resource "google_firestore_index" "jobs_org_queued_desc" {
+  database   = google_firestore_database.this.name
+  collection = "jobs"
+
+  fields {
+    field_path = "orgId"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "queuedAt"
+    order      = "DESCENDING"
+  }
+}
+
+resource "google_firestore_index" "jobs_state_queued_desc" {
+  database   = google_firestore_database.this.name
+  collection = "jobs"
+
+  fields {
+    field_path = "state"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "queuedAt"
+    order      = "DESCENDING"
+  }
+}
+
+resource "google_firestore_index" "instances_org_state_launched_desc" {
+  database   = google_firestore_database.this.name
+  collection = "instances"
+
+  fields {
+    field_path = "orgId"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "state"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "launchedAt"
+    order      = "DESCENDING"
+  }
+}
+
+resource "google_firestore_index" "instances_org_launched_desc" {
+  database   = google_firestore_database.this.name
+  collection = "instances"
+
+  fields {
+    field_path = "orgId"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "launchedAt"
+    order      = "DESCENDING"
+  }
+}
+
+resource "google_firestore_index" "instances_state_launched_desc" {
+  database   = google_firestore_database.this.name
+  collection = "instances"
+
+  fields {
+    field_path = "state"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "launchedAt"
+    order      = "DESCENDING"
+  }
+}
+
 resource "google_firestore_field" "body_exemption" {
   for_each = toset(["jobs", "instances", "orgSettings"])
 
