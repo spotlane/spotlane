@@ -31,6 +31,12 @@ echo "deb [signed-by=/usr/share/keyrings/buildkite-agent-archive-keyring.gpg] ht
 apt_get update
 apt_get install -y --no-install-recommends "buildkite-agent=${BUILDKITE_AGENT_VERSION}"
 systemctl disable --now buildkite-agent.service >/dev/null 2>&1 || true
+cat >"$tmp/buildkite-agent.cfg" <<'EOF'
+build-path="/var/lib/spotlane/work/buildkite/builds"
+hooks-path="/etc/buildkite-agent/hooks"
+plugins-path="/var/lib/spotlane/work/buildkite/plugins"
+EOF
+install -o root -g root -m 0644 "$tmp/buildkite-agent.cfg" /etc/buildkite-agent/buildkite-agent.cfg
 buildkite-agent --version
 
 if [ "${GITHUB_RUNNER_PREFETCH}" = "true" ]; then

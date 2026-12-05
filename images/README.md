@@ -97,7 +97,7 @@ CLIs). Those are fetched per job by `actions/setup-*` into the runner tool cache
 | Docker Engine, containerd, buildx, compose | `docker_version` 29.10.1, `containerd_version` 2.4.2-4, `buildx_version` 0.39.1, `compose_version` 5.8.1 | download.docker.com apt repo, key fingerprint `9DC8 5822 9FC7 DD38 854A E2D8 8D81 803C 0EBF CD88` (https://docs.docker.com/engine/install/ubuntu/) | 343 MB (sum of `Installed-Size`, noble amd64) |
 | Node.js LTS | `node_version` 26.14.0, `node_sha256` | nodejs.org official linux tarball, SHA-256 from `SHASUMS256.txt` | ~35 MB download, ~190 MB unpacked (estimate) |
 | gitlab-runner (binary only, not registered, no service) | `gitlab_runner_version` 19.6.2, `gitlab_runner_sha256` | official binary from `gitlab-runner-downloads` (https://docs.gitlab.com/runner/install/linux-manually/) | 145 MB |
-| buildkite-agent (not configured, service disabled) | `buildkite_agent_version` 4.15.0-15661 | apt.buildkite.com stable, key `32A37959C2FA5C3C99EFBC32A79206696452D198` (https://buildkite.com/docs/agent/ubuntu) | 72 MB |
+| buildkite-agent (no token, service disabled, config for the `runner` user) | `buildkite_agent_version` 4.15.0-15661 | apt.buildkite.com stable, key `32A37959C2FA5C3C99EFBC32A79206696452D198` (https://buildkite.com/docs/agent/ubuntu) | 72 MB |
 | actions/runner tarball cache | `github_runner_version` 2.338.2, `github_runner_sha256` | github.com/actions/runner releases | 228 MB x64, 140 MB arm64 |
 
 Removed: all snaps and snapd, `unattended-upgrades`, man pages, info pages and `/usr/share/doc`
@@ -115,7 +115,14 @@ Why these choices:
   a missing helper image on demand
   (https://docs.gitlab.com/runner/install/linux-repository/, "Helper images package"). The deb's
   post-install also creates a `gitlab-runner` user and service that would start at every boot.
-  The server runs `gitlab-runner run-single`, which only needs the binary.
+  The server runs `gitlab-runner run-single`, which only needs the binary. As a non-root user
+  with the shell executor it builds in `<cwd>/builds`, i.e. `/var/lib/spotlane/work/builds`.
+- buildkite-agent's packaged `/etc/buildkite-agent/buildkite-agent.cfg` is `0600
+  buildkite-agent` with `build-path=/var/lib/buildkite-agent/builds`, so `buildkite-agent start`
+  run by the agent as `runner` exits with "loading config file: … permission denied". It is
+  replaced by a `0644 root` file without a token (the server passes `BUILDKITE_AGENT_TOKEN`)
+  that puts `build-path` and `plugins-path` under `/var/lib/spotlane/work/buildkite`, which the
+  agent chowns to `runner` before the job (https://buildkite.com/docs/agent/v3/configuration).
 - Node from the official tarball rather than NodeSource or Ubuntu: one pinned, checksummed
   artifact per arch, no extra apt repo. The runner ships its own Node for JavaScript actions;
   the system Node is for user build steps.
@@ -133,6 +140,9 @@ except where the package metadata gives them.
 
 - `runner` user: home `/home/runner`, password locked, `DenyUsers runner` for sshd, member of
   `docker`, passwordless sudo when `runner_sudo = true` (default, as on GitHub-hosted runners).
+  `/home/runner/.bash_logout` from `/etc/skel` is removed: its `clear_console` fails without a
+  terminal and makes every GitLab shell-executor job fail in "prepare environment"
+  (https://docs.gitlab.com/runner/shells/#shell-profile-loading).
 - `/var/lib/spotlane/work` (agent default work dir), owned by `runner`.
 - `/var/cache/spotlane/runner/<sha256>`: prefetched actions/runner tarball.
 - `/etc/spotlane/image.json`: image name, version, cloud, kernel and tool versions.

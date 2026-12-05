@@ -10,6 +10,7 @@ if ! id runner >/dev/null 2>&1; then
   useradd --create-home --home-dir /home/runner --shell /bin/bash --user-group runner
 fi
 passwd --lock runner
+rm -f /home/runner/.bash_logout
 chmod 0750 /home/runner
 
 rm -f /etc/sudoers.d/runner
