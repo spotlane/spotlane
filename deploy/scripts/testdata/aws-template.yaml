@@ -1,0 +1,22 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Spotlane control plane (fixture for deploy/scripts tests)
+
+Parameters:
+  ServerSourceImage:
+    Type: String
+    Default: ""
+    Description: Public spotlane-server image (linux/arm64, Lambda) the stack copies into a private ECR repository in this Region.
+    AllowedPattern: '^$|^ghcr\.io/spotlane/spotlane-server@sha256:[a-f0-9]{64}$'
+  LambdaMemoryMB:
+    Type: Number
+    Default: 512
+
+Resources:
+  Queue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 345600
+
+Outputs:
+  ServerSourceImage:
+    Value: !Ref ServerSourceImage
