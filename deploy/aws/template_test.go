@@ -106,6 +106,10 @@ const (
 	fakeRegion  = "eu-west-1"
 	fakeAccount = "123456789012"
 	fakeStack   = "spotlane"
+
+	fakeRepository   = "spotlane-serverrepository-abc123"
+	fakeCopiedDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	releaseImage     = "ghcr.io/spotlane/spotlane-server@sha256:2222222222222222222222222222222222222222222222222222222222222222"
 )
 
 func (s *stack) condition(name string) bool {
@@ -133,6 +137,13 @@ func (s *stack) truth(expr any) bool {
 				}
 			}
 			return true
+		case "Fn::Or":
+			for _, a := range args {
+				if s.truth(a) {
+					return true
+				}
+			}
+			return false
 		case "Condition":
 			return s.condition(arg.(string))
 		}
@@ -164,6 +175,8 @@ func (s *stack) ref(name string) any {
 			return "spotlane-bucket-abc"
 		case "RunnerInstanceProfile":
 			return "spotlane-RunnerInstanceProfile-ABC"
+		case "ServerRepository":
+			return fakeRepository
 		}
 		if strings.HasPrefix(name, "Subnet") {
 			return "subnet-0000000000000000" + strings.TrimPrefix(name, "Subnet")
@@ -185,6 +198,12 @@ func (s *stack) getAtt(res, attr string) any {
 		return "https://abcdefghijklmnopqrstuvwxyz012345.lambda-url." + fakeRegion + ".on.aws/"
 	case strings.HasPrefix(res, "Subnet") && attr == "AvailabilityZone":
 		return fakeRegion + string(rune('a'+int(res[len(res)-1]-'0')))
+	case res == "ServerRepository" && attr == "RepositoryUri":
+		return fakeAccount + ".dkr.ecr." + fakeRegion + ".amazonaws.com/" + fakeRepository
+	case res == "ServerRepository" && attr == "Arn":
+		return "arn:aws:ecr:" + fakeRegion + ":" + fakeAccount + ":repository/" + fakeRepository
+	case res == "ServerImageCopy" && attr == "ImageDigest":
+		return fakeCopiedDigest
 	}
 	return "arn:aws:fake:" + res + ":" + attr
 }
@@ -678,28 +697,40 @@ func TestOidcRules(t *testing.T) {
 		{map[string]any{"OidcIssuer": "https://login.example.com", "OidcClientId": "x", "OidcAllowedGroups": "g"}, true},
 	}
 	for _, tc := range cases {
-		s := newStack(tpl, tc.params)
-		ok := true
-		for _, r := range tpl.Rules {
-			if c, has := r["RuleCondition"]; has && !s.truth(c) {
-				continue
-			}
-			for _, a := range r["Assertions"].([]any) {
-				if !s.truth(a.(map[string]any)["Assert"]) {
-					ok = false
-				}
-			}
+		params := map[string]any{"ServerSourceImage": releaseImage}
+		for k, v := range tc.params {
+			params[k] = v
 		}
-		if ok != tc.ok {
+		if ok := rulesPass(tpl, newStack(tpl, params)); ok != tc.ok {
 			t.Errorf("rules with %v: ok = %v, want %v", tc.params, ok, tc.ok)
 		}
 	}
 }
 
+func rulesPass(tpl template, s *stack) bool {
+	ok := true
+	for _, r := range tpl.Rules {
+		if c, has := r["RuleCondition"]; has && !s.truth(c) {
+			continue
+		}
+		for _, a := range r["Assertions"].([]any) {
+			if !s.truth(a.(map[string]any)["Assert"]) {
+				ok = false
+			}
+		}
+	}
+	return ok
+}
+
 func policyActions(t *testing.T, tpl template) map[string][]string {
 	t.Helper()
+	return roleActions(t, tpl, "ServerRole")
+}
+
+func roleActions(t *testing.T, tpl template, role string) map[string][]string {
+	t.Helper()
 	out := map[string][]string{}
-	for _, p := range tpl.Resources["ServerRole"]["Properties"].(map[string]any)["Policies"].([]any) {
+	for _, p := range tpl.Resources[role]["Properties"].(map[string]any)["Policies"].([]any) {
 		doc := p.(map[string]any)["PolicyDocument"].(map[string]any)
 		for _, st := range doc["Statement"].([]any) {
 			m := st.(map[string]any)
