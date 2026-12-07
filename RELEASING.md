@@ -38,7 +38,7 @@ minor version and fixes bump the patch version. The first release is `v0.1.0`.
 | `spotlane-aws-vX.Y.Z.yaml` (CloudFormation) | server workflow, `bundle-installers.sh` |
 | `spotlane-gcp-vX.Y.Z.tar.gz` (Terraform module) | server workflow, `bundle-installers.sh` |
 | `spotlane-azure-vX.Y.Z.json` (ARM), `spotlane-azure-vX.Y.Z.tar.gz` (Bicep) | server workflow, `bundle-installers.sh` |
-| `installers-checksums.txt` | server workflow, `bundle-installers.sh` |
+| `installers-checksums.txt`, `installers-checksums.txt.sigstore.json` | server workflow |
 
 ### Pin points
 
@@ -129,5 +129,12 @@ cosign verify-attestation ghcr.io/spotlane/spotlane-server@sha256:<digest> \
 ```
 
 Installers: the digests in `spotlane-aws-*.yaml`, `spotlane-gcp-*.tar.gz` (`variables.tf`) and
-`spotlane-azure-*` must be the ones verified above, and `sha256sum -c installers-checksums.txt`
-must pass.
+`spotlane-azure-*` must be the ones verified above, and the installer checksums must verify:
+
+```bash
+cosign verify-blob installers-checksums.txt \
+  --bundle installers-checksums.txt.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/spotlane/spotlane-server/\.github/workflows/release\.yml@refs/heads/main$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+sha256sum -c installers-checksums.txt
+```
