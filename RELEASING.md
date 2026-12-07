@@ -73,7 +73,9 @@ permissions**:
 | Permission | Access | Why |
 |---|---|---|
 | Actions | Read and write | this repo dispatches `release.yml` in `spotlane-server` ([Create a workflow dispatch event](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)) |
-| Contents | Read and write | the server workflow uploads to and publishes the draft release in `spotlane`, and creates the `vX.Y.Z` tag in `spotlane-server` |
+| Contents | Read and write | release-please pushes the release branch and creates the draft release in `spotlane`; the server workflow uploads to and publishes it, and creates the `vX.Y.Z` tag in `spotlane-server` |
+| Issues | Read and write | release-please manages labels on the release PR |
+| Pull requests | Read and write | release-please opens and updates the release PR; PRs opened by an app token trigger CI, unlike `GITHUB_TOKEN` |
 | Metadata | Read-only | mandatory for every app |
 
 Install it on `spotlane/spotlane` and `spotlane/spotlane-server` only ("Only select
@@ -84,9 +86,7 @@ repositories").
 1. Create the GitHub App above and generate a private key.
 2. Install it on `spotlane/spotlane` and `spotlane/spotlane-server`.
 3. Add `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` as Actions secrets in both repositories.
-4. In `spotlane/spotlane`, Settings → Actions → General: enable "Allow GitHub Actions to create
-   and approve pull requests" (release-please opens the release PR with `GITHUB_TOKEN`).
-5. After the first server release pushes `ghcr.io/spotlane/spotlane-server`, open the package
+4. After the first server release pushes `ghcr.io/spotlane/spotlane-server`, open the package
    settings in the organization and change its visibility to **Public** (a package is private
    when first published).
 
