@@ -2,3 +2,4 @@ bin/
 .DS_Store
 .env*
 spotlane-github-app*.json
+/dist/

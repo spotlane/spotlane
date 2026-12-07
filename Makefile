@@ -1,8 +1,9 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 CROSS_ARCHES ?= amd64 arm64
+DIST ?= dist
 
-.PHONY: build cross test clean
+.PHONY: build cross test dist dist-checksums clean
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/spotlane ./cmd/spotlane
@@ -16,5 +17,13 @@ test:
 	go vet ./...
 	go test ./...
 
+dist:
+	rm -rf '$(DIST)'
+	scripts/dist.sh build '$(VERSION)' '$(DIST)'
+	scripts/dist.sh checksums '$(DIST)'
+
+dist-checksums:
+	scripts/dist.sh checksums '$(DIST)'
+
 clean:
-	rm -rf bin
+	rm -rf bin dist
