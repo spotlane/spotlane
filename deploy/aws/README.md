@@ -14,7 +14,9 @@ agent on VM ─▶ Function URL ─┘        ▲   ▲                  │
 
 | Resource | Notes |
 |---|---|
-| `AWS::Lambda::Function` | arm64, container image from `ServerImageUri`, 60 s timeout, not in a VPC (no NAT needed). |
+| `AWS::Lambda::Function` | arm64, container image from the stack's ECR repository by digest (or `ServerImageUri`), 60 s timeout, not in a VPC (no NAT needed). |
+| `AWS::ECR::Repository` | Private copy of the server image (see [Server image](#server-image)): immutable tags, scan on push, AES256, keeps the last 5 images, deleted with its images on stack deletion. Not created with `ServerImageUri`. |
+| `AWS::CodeBuild::Project` + `Custom::ServerImageCopy` | Copy `ServerSourceImage` into the repository with `crane` and return the copied digest. A small inline Python Lambda (`python3.13`) runs the build for CloudFormation. Not created with `ServerImageUri`. |
 | `AWS::Lambda::Url` | `AuthType: NONE`, buffered. Webhooks and agents call it. |
 | `AWS::DynamoDB::Table` | Exactly `CreateTableInput` from the server (on-demand, `pk`/`sk`, GSIs `byOrgState` and `byState`, projection `ALL`), plus TTL on `expiresAt` (the server's `TimeToLiveInput`; ephemeral entries carry it in Unix seconds and DynamoDB deletes them after expiry). Retained on delete. |
 | `AWS::SQS::Queue` ×2 | Standard queue, `DelaySeconds=0`, visibility 360 s, redrive to a DLQ after 5 receives, SSE-SQS. |
@@ -24,7 +26,7 @@ agent on VM ─▶ Function URL ─┘        ▲   ▲                  │
 | `AWS::SecretsManager::Secret` | `token-key`, `internal-key`, `auth/admin-token` and `auth/session-keys` generated at deploy time (64 letters and digits). Empty placeholders for the CI provider's secrets and, for a confidential OIDC client, `auth/oidc-client-secret`. |
 | `AWS::SSM::Parameter` | `/<stack>/server.yaml`, the server config (no secrets in it). |
 | VPC (optional) | When `ExistingSubnetMap` is empty: one VPC, 2 or 3 public subnets (one per AZ, public IPv4 on launch), an internet gateway, an egress-only security group. No NAT gateway. |
-| IAM | Lambda execution role (least privilege, below), runner role + instance profile with no permissions, scheduler role (`lambda:InvokeFunction` on the function only). |
+| IAM | Lambda execution role (least privilege, below), runner role + instance profile with no permissions, scheduler role (`lambda:InvokeFunction` on the function only), image copy roles (CodeBuild push to the stack's repository only; custom resource runs that one build project). |
 
 ## Why plain CloudFormation and not SAM
 
@@ -36,11 +38,11 @@ The template only needs `CAPABILITY_IAM` (no named IAM resources).
 
 ## Before you deploy
 
-1. **Server image in your ECR.** Lambda only runs images from an Amazon ECR repository in the same
-   Region as the function; images from other accounts need a repository policy on both sides.
-   Copy the signed `spotlane-server` arm64 image into a private repository in your account and
-   Region, verify the signature, and pass it by digest (`...@sha256:...`).
-   ([Lambda container images](https://docs.aws.amazon.com/lambda/latest/dg/images-create.html))
+1. **Server image.** Nothing to do: the release's `template.yaml` pins `ServerSourceImage` to the
+   release's `ghcr.io/spotlane/spotlane-server@sha256:...` image, and the stack copies it into its
+   own private ECR repository (see [Server image](#server-image)). The template on `main` has no
+   pin; pass `ServerSourceImage` yourself. To use an image you already keep in private ECR in this
+   Region, pass `ServerImageUri` instead and no copy happens.
 2. **Runner image.** An AMI (or an SSM parameter that resolves to one) with `/usr/local/bin/spotlane`
    installed. SSM parameters must live under `RunnerImageParameterPrefix` (default `/spotlane/`) or
    be public `/aws/service/...` parameters; the control plane role can resolve only those.
@@ -60,7 +62,7 @@ Host `template.yaml` in S3 and use a CloudFormation quick-create link
 ([format](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-create-stacks-quick-create-links.html)):
 
 ```
-https://<region>.console.aws.amazon.com/cloudformation/home?region=<region>#/stacks/create/review?templateURL=<url-encoded https://<bucket>.s3.<region>.amazonaws.com/spotlane/aws/template.yaml>&stackName=spotlane&param_CIProvider=github&param_GitHubAppId=<id>&param_ServerImageUri=<url-encoded image uri>&param_RunnerImageArm64=<ami or ssm name>
+https://<region>.console.aws.amazon.com/cloudformation/home?region=<region>#/stacks/create/review?templateURL=<url-encoded https://<bucket>.s3.<region>.amazonaws.com/spotlane/aws/template.yaml>&stackName=spotlane&param_CIProvider=github&param_GitHubAppId=<id>&param_RunnerImageArm64=<ami or ssm name>
 ```
 
 Parameters given as `param_<Name>` prefill the form; the user still acknowledges `CAPABILITY_IAM`.
@@ -69,15 +71,18 @@ CLI equivalent:
 ```sh
 aws cloudformation deploy --stack-name spotlane --template-file template.yaml --capabilities CAPABILITY_IAM \
   --parameter-overrides CIProvider=github GitHubAppId=123456 \
-    ServerImageUri=111122223333.dkr.ecr.eu-west-1.amazonaws.com/spotlane/server@sha256:<digest> \
     RunnerImageArm64=/spotlane/images/ubuntu24-full-arm64
 ```
+
+With the template from `main`, add
+`ServerSourceImage=ghcr.io/spotlane/spotlane-server@sha256:<digest of the release's -aws image>`.
 
 ## Parameters
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `ServerImageUri` | — | Server image in private ECR, this Region, tag or digest. |
+| `ServerSourceImage` | release's image (empty on `main`) | Server image to copy, by digest (`<registry>/<repo>@sha256:<hex>`): a linux/arm64 image or an index containing one. Ignored when `ServerImageUri` is set. |
+| `ServerImageUri` | empty | Override: an image already in private ECR in this Region, tag or digest. Set it and nothing is copied (no repository, build project or custom resource is created). A template rule rejects the stack when both are empty. |
 | `CIProvider` | `github` | `github`, `gitlab` or `buildkite`. Decides the `ci:` block and which secret placeholders exist. |
 | `GitHubAppId` | `0` | GitHub App ID. |
 | `GitLabBaseUrl` | `https://gitlab.com` | GitLab instance URL. |
@@ -99,6 +104,78 @@ aws cloudformation deploy --stack-name spotlane --template-file template.yaml --
 
 Runner VMs run only in the stack's Region (`clouds.aws.regions` = stack Region). More Regions need a
 network per Region and are not covered by this template yet.
+
+## Server image
+
+Lambda runs container images only from a private Amazon ECR repository in the function's Region
+([Lambda container images](https://docs.aws.amazon.com/lambda/latest/dg/images-create.html)), and
+"AWS Lambda doesn't support pulling container images from Amazon ECR using a pull through cache
+rule" ([pull through cache](https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html)).
+The release image lives in the public GitHub Container Registry, so the stack copies it:
+
+```
+ServerSourceImage (ghcr.io/...@sha256:A)
+  └─▶ Custom::ServerImageCopy (inline Python Lambda)
+        ├─ tag sha256-A already in the repository? → return its digest, no build
+        └─ codebuild:StartBuild (crane copy) ─▶ ECR <stack repo>:sha256-A ─▶ ecr:DescribeImages → digest D
+ServerFunction ImageUri = <stack repo URI>@D
+```
+
+- **Tool: `crane` v0.22.1** ([go-containerregistry](https://github.com/google/go-containerregistry/releases/tag/v0.22.1)),
+  downloaded by the build and checked against its SHA-256 (`0ab7a1d6…cda0`, the value in the
+  release's `checksums.txt`) before it is extracted. None of `crane`, `skopeo` or `regctl` is in
+  the CodeBuild images (checked in
+  [aws-codebuild-docker-images](https://github.com/aws/aws-codebuild-docker-images), `al/x86_64/standard/5.0`).
+  Docker is, but `docker pull/push` needs privileged mode (the build container gets the Docker
+  daemon's host privileges), unpacks every layer to disk and may rewrite the manifest. `crane copy`
+  is a registry-to-registry copy that needs no daemon and pushes the manifest bytes unchanged, so a
+  single-platform image keeps the digest it was released and signed with.
+- **Integrity.** `ServerSourceImage` must be a digest reference (parameter pattern). The copy fetches
+  by digest, and go-containerregistry checks every manifest and blob against its digest, so the copy
+  cannot differ from what the release pinned. The build also rejects a source whose config is not
+  `linux/arm64`.
+- **Indexes.** The copy uses `--platform linux/arm64`: a single-platform image is copied as is (same
+  digest); an index (for example one with build attestations) is resolved to its linux/arm64 image
+  and only that image is copied, because Lambda does not accept multi-architecture images. The
+  repository tag is always `sha256-<hex of ServerSourceImage>`, the stored digest is whatever was
+  copied, and the function uses that digest.
+- **Lambda references the image by digest**, never by tag, so an update of `ServerSourceImage` is a
+  new `ImageUri`, which CloudFormation applies as a function code update; a tag cannot be moved under
+  it (and tags are immutable anyway).
+- **Build:** CodeBuild `LINUX_CONTAINER` / `BUILD_GENERAL1_SMALL`, image
+  `aws/codebuild/amazonlinux-x86_64-standard:5.0`, not privileged, no VPC, 8 min build timeout, 5 min
+  queue timeout. The copy is network-bound, so the build host's architecture does not matter.
+  `arm1.small` is a little cheaper per minute (about $0.0034 vs $0.005,
+  [CodeBuild cost blog](https://aws.amazon.com/blogs/devops/strategies-to-optimize-the-costs-of-your-builds-on-aws-codebuild))
+  but `ARM_CONTAINER` is not offered in every Region ([compute types](https://docs.aws.amazon.com/codebuild/latest/userguide/build-env-ref-compute-types.html));
+  CodeBuild on Lambda compute is cheaper still but exists in ten Regions only
+  ([Lambda compute](https://docs.aws.amazon.com/codebuild/latest/userguide/lambda.html)).
+- **Custom resource.** Create and Update look the tag up first (re-deploys and rollbacks to an image
+  that is still there run no build), otherwise start the build with `SOURCE_IMAGE` and `DEST_TAG`
+  overrides and poll every 15 s. The function times out at 900 s (the Lambda maximum); it stops the
+  build and reports `FAILED` when less than 60 s remain, and build plus queue timeouts (13 min) fit
+  inside that. Every path, including exceptions, sends a response to the presigned `ResponseURL`
+  itself (stdlib `urllib`; the documented `cfnresponse` module is available for inline code too
+  ([cfn-response](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-lambda-function-code-cfnresponsemodule.html)),
+  but its `send` only logs failures). `ServiceTimeout: 960` makes CloudFormation give up after 16
+  minutes instead of the default hour if the function dies without answering
+  ([ServiceTimeout](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudformation-customresource.html)).
+  Delete does nothing: old copies stay for rollback until the lifecycle policy expires them, and
+  stack deletion removes the repository with its images. `python3.13` is supported until June 2029
+  ([runtimes](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html)).
+- **Repository.** Immutable tags, scan on push (basic scanning; if the registry is configured for
+  enhanced scanning, the registry setting applies), AES256, lifecycle keeps the last 5 images.
+  `DeletionPolicy: Delete` with `EmptyOnDelete: true`: the repository only holds copies of public,
+  digest-pinned images that the stack can copy again, and retaining it would leave a billed
+  repository behind that nothing in the stack refers to. The repository policy allows
+  `lambda.amazonaws.com` to pull only for this stack's server function (`aws:SourceArn`), the
+  statement Lambda would otherwise try to add on its own; the execution role's `PullServerImage`
+  grant alone would also be enough for a same-account repository
+  ([ECR permissions](https://docs.aws.amazon.com/lambda/latest/dg/images-create.html#gettingstarted-images-permissions)).
+- **Override.** With `ServerImageUri` set, the repository, build project, custom resource and their
+  roles are not created and the function uses `ServerImageUri` as given (air-gapped accounts, a
+  private mirror, or your own build). For images from another account the repository policy must
+  allow this account, as Lambda requires for cross-account images.
 
 ## Authentication
 
@@ -325,7 +402,7 @@ list.
 | Statement | Actions | Resource / condition | Used by |
 |---|---|---|---|
 | Logs | `logs:CreateLogStream`, `logs:PutLogEvents` | the function's log group | Lambda runtime |
-| PullServerImage | `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer` | the repository in `ServerImageUri` | Lambda image pull |
+| PullServerImage | `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer` | the stack's repository, or the repository in `ServerImageUri` | Lambda image pull |
 | ReadConfig | `ssm:GetParameter` | `/<stack>/server.yaml` | server change 1 |
 | Store | `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `Query` | table and its indexes | `Store` |
 | Enqueue | `sqs:SendMessage` | queue | `Queue.Enqueue` |
@@ -349,6 +426,18 @@ version of an empty secret
 ([PutSecretValue](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_PutSecretValue.html)).
 The policy names secret ARNs (with their random six-character suffix) from `Ref`, not a wildcard.
 
+The image copy has two more roles, both created only without `ServerImageUri` (a unit test pins
+them too):
+
+| Role | Statement | Actions | Resource |
+|---|---|---|---|
+| CodeBuild | Logs | `logs:CreateLogStream`, `logs:PutLogEvents` | the build's log group |
+| CodeBuild | RegistryLogin | `ecr:GetAuthorizationToken` | `*` (the action has no resource-level permissions) |
+| CodeBuild | PushServerImage | `ecr:BatchCheckLayerAvailability`, `BatchGetImage`, `CompleteLayerUpload`, `GetDownloadUrlForLayer`, `InitiateLayerUpload`, `PutImage`, `UploadLayerPart` | the stack's repository |
+| Custom resource | Logs | `logs:CreateLogStream`, `logs:PutLogEvents` | its log group |
+| Custom resource | RunBuild | `codebuild:StartBuild`, `BatchGetBuilds`, `StopBuild` | the image copy project |
+| Custom resource | ReadDigest | `ecr:DescribeImages` | the stack's repository |
+
 No `iam:CreateServiceLinkedRole`, no write access to anything outside the stack, no KMS (SSE-S3,
 SSE-SQS and the `aws/secretsmanager` key need no extra grants). If EBS encryption by default uses a
 customer managed key, grant the Spot service-linked role and the control plane role access to it.
@@ -370,6 +459,8 @@ not machine-verifiable and should be checked on the page.
 | Public IPv4 | $0.005 / hour per in-use address, no free tier | https://aws.amazon.com/vpc/pricing/ |
 | EBS gp3 | ~$0.08 / GB-month*, billed per second (60 s minimum) | https://aws.amazon.com/ebs/pricing/ |
 | SSM Parameter Store | Standard parameters, no charge* | https://aws.amazon.com/systems-manager/pricing/ |
+| CodeBuild | `general1.small` $0.005 / build minute* (from the page's example), rounded up to the minute; 100 build minutes / month free (`general1.small` or `arm1.small`, does not expire) | https://aws.amazon.com/codebuild/pricing/ |
+| ECR | $0.10 / GB-month private storage*; data transfer in and same-Region transfer to Lambda free | https://aws.amazon.com/ecr/pricing/ |
 
 **Idle (no jobs), per month:**
 
@@ -380,11 +471,16 @@ not machine-verifiable and should be checked on the page.
 | Lambda tick invocations | 43,200 × ~0.3 s × 0.5 GB ≈ 6,500 GB-s | $0 within free tier (≈ $0.09 + $0.01 without) |
 | SQS polling by the event source | Lambda long-polls the queue continuously; polls are billed SQS requests ([launch post](https://aws.amazon.com/blogs/aws/aws-lambda-adds-amazon-simple-queue-service-to-supported-event-sources)). Assuming 5 pollers × 20 s long polls ≈ 650,000 requests | $0 within the 1M free requests (≈ $0.26 without) |
 | DynamoDB (tick queries), S3, logs | a few cents | < $0.10 |
+| ECR storage | up to 5 server images; at an assumed ~50 MB each ≈ 0.25 GB | ≈ $0.03 |
 | **Total** | | **≈ $2.50 / month**, dominated by Secrets Manager |
 
 Authentication adds 2 secrets ($0.80 / month), 3 with a confidential OIDC client ($1.20). Auth
 secrets are read lazily: the admin token at most once a minute and session keys every 5 minutes per
 warm instance, only while UI or API requests arrive; that is a few cents at $0.05 per 10,000 calls.
+
+**Per upgrade** (new `ServerSourceImage`): one CodeBuild run of about 1 to 2 minutes (provisioning,
+crane download, copy) ≈ $0.01, free within the 100 monthly free build minutes, plus a few seconds of
+the 128 MB custom resource function. Re-deploying the same image runs no build.
 
 **Per 1,000 jobs** (10-minute jobs, `m7g.large`-class spot VM, 30 GB root volume), control plane
 plus per-VM overheads, excluding the VM's own hourly price (pass-through EC2 spot price):
@@ -406,12 +502,27 @@ gateway costs far more at low volume, so the template does not create one.
 
 ## Upgrade and rollback
 
-- **New server version:** push the new image to your ECR, then update the stack with the new
-  `ServerImageUri` digest (`aws cloudformation deploy ... --parameter-overrides ServerImageUri=...`,
-  other parameters keep their values). CloudFormation updates the function's image in place. Messages and jobs are in DynamoDB/SQS, so nothing is lost.
-- **Rollback:** update the stack again with the previous digest. Keep at least the last two images
-  in ECR; Lambda periodically re-fetches the image and a function whose image was deleted fails.
-  A failed stack update rolls back automatically to the previous template and parameters.
+- **New server version:** update the stack with the new release's `template.yaml` (its
+  `ServerSourceImage` default is the new digest), or keep your template and pass
+  `ServerSourceImage=ghcr.io/spotlane/spotlane-server@sha256:<new digest>`. CloudFormation updates
+  `Custom::ServerImageCopy`, which copies the image (one CodeBuild run) and returns the new ECR
+  digest; the function then gets the new `ImageUri` and CloudFormation updates its code in place.
+  Messages and jobs are in DynamoDB/SQS, so nothing is lost. If the copy fails, the update fails
+  before the function changes and rolls back.
+- **Rollback:** update the stack again with the previous `ServerSourceImage`. If its copy is still in
+  the repository (the last 5 are kept), no build runs; otherwise it is copied again. A failed stack
+  update rolls back automatically to the previous template and parameters. Lambda periodically
+  re-fetches the image, and a function whose image was deleted fails. The lifecycle policy expires
+  the oldest copies once there are more than five, and a copy happens only for the image the
+  function is about to run, so the running image is never the oldest of six. One exception: if the
+  function runs the oldest of five copies (after a rollback) and an update copies a new image but
+  then fails and rolls back, the running image can expire within a day. Fix the failed update and
+  deploy again; the next successful update moves the function to a fresh copy.
+- **With `ServerImageUri`:** push the new image to your ECR, then update the stack with the new
+  `ServerImageUri` digest. Keep at least the last two images in that repository.
+- **Switching** from `ServerImageUri` to the copy (clear `ServerImageUri`) creates the repository and
+  copies the image; the other way deletes the stack's repository after the function moved to the
+  override image.
 - **Template upgrades** that change the table's key schema or indexes would replace the table; the
   `DeletionPolicy: Retain` keeps the old one, but the server would start empty. The table definition
   is pinned to the server's `CreateTableInput` by `scripts/check-against-server.sh`.
@@ -427,7 +538,7 @@ gateway costs far more at low volume, so the template does not create one.
 
 | Deleted | Retained (delete manually if unwanted) |
 |---|---|
-| Lambda, Function URL, permissions, event source mapping, schedule, queues (and their messages), SSM parameter, log group, IAM roles, VPC/subnets/IGW/SG, all secrets | DynamoDB table (job history), S3 bucket (telemetry; must be emptied before it can be deleted), `AWSServiceRoleForEC2Spot` if created here, your ECR images and AMIs |
+| Lambda functions, Function URL, permissions, event source mapping, schedule, queues (and their messages), SSM parameter, log groups, IAM roles, VPC/subnets/IGW/SG, all secrets, the image copy build project, the stack's ECR repository and its images | DynamoDB table (job history), S3 bucket (telemetry; must be emptied before it can be deleted), `AWSServiceRoleForEC2Spot` if created here, images in a `ServerImageUri` repository, AMIs |
 
 The secrets have fixed names (`<stack>/...`). If Secrets Manager keeps a deleted secret in its
 recovery window, re-creating a stack with the same name fails until the secret is restored or
@@ -459,7 +570,7 @@ The CloudFormation reference does not document which recovery window stack delet
 ## Validation
 
 ```sh
-python3 -m venv "$TMPDIR/cfn" && "$TMPDIR/cfn/bin/pip" install cfn-lint
+python3 -m venv "$TMPDIR/cfn" && "$TMPDIR/cfn/bin/pip" install cfn-lint==1.61.0
 "$TMPDIR/cfn/bin/cfn-lint" --regions us-east-1 eu-west-1 ap-south-1 us-west-1 -- deploy/aws/template.yaml
 go test ./deploy/aws/
 deploy/aws/scripts/check-against-server.sh
@@ -471,6 +582,11 @@ deploy/aws/scripts/check-against-server.sh
   decodes with unknown fields rejected and stays under 4 KB; secret names match the server's; the
   IAM action list; `WriteSecrets` names exactly session keys plus the enabled provider's secrets;
   the OIDC template rules; the session-key generator yields base64 of at least 32 bytes; the tick payload is a pass-through event; queue settings.
+- `image_copy_test.go` checks the image source rule and parameter patterns, that copy mode creates
+  the repository, build and custom resource and points the function at `<repository>@<copied digest>`
+  while override mode creates none of them, the repository settings, the pinned and
+  checksum-verified `crane` download, the timeouts (build + queue fit in the function, which fits in
+  `ServiceTimeout`), the inline code (no comments, no `cfnresponse`), and the two image copy roles.
 - `scripts/check-against-server.sh` needs a `spotlane-server` checkout next to this repo (or
   `SPOTLANE_SERVER_DIR`). Without writing to it, it uses `go test -overlay` to dump
   `CreateTableInput` plus the `TimeToLiveInput` specification as JSON and to run `app.LoadConfig` on every rendered config, then diffs the
@@ -482,6 +598,16 @@ deploy/aws/scripts/check-against-server.sh
 - lambda_http pass-through: https://github.com/awslabs/aws-lambda-rust-runtime/tree/main/lambda-http/src
 - Function URL auth: https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html
 - Container images for Lambda: https://docs.aws.amazon.com/lambda/latest/dg/images-create.html
+- ECR pull through cache (no Lambda support): https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html
+- ECR repository (CloudFormation, `EmptyOnDelete`): https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ecr-repository.html
+- Custom resource `ServiceTimeout`: https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudformation-customresource.html
+- cfn-response module: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-lambda-function-code-cfnresponsemodule.html
+- Lambda runtimes: https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html
+- CodeBuild compute types and Regions: https://docs.aws.amazon.com/codebuild/latest/userguide/build-env-ref-compute-types.html
+- CodeBuild curated images: https://docs.aws.amazon.com/codebuild/latest/userguide/ec2-compute-images.html and https://github.com/aws/aws-codebuild-docker-images
+- CodeBuild pricing: https://aws.amazon.com/codebuild/pricing/
+- ECR pricing: https://aws.amazon.com/ecr/pricing/
+- crane v0.22.1: https://github.com/google/go-containerregistry/releases/tag/v0.22.1
 - SQS event source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html
 - Partial batch responses: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html
 - Scheduler templated targets: https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html

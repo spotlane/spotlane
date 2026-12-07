@@ -8,7 +8,7 @@ Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
       - Label: { default: Control plane }
-        Parameters: [ServerImageUri, LambdaMemoryMB, QueueBatchSize, QueueMaxConcurrency, LogRetentionDays, TelemetryRetentionDays]
+        Parameters: [ServerSourceImage, ServerImageUri, LambdaMemoryMB, QueueBatchSize, QueueMaxConcurrency, LogRetentionDays, TelemetryRetentionDays]
       - Label: { default: CI provider }
         Parameters: [CIProvider, GitHubAppId, GitLabBaseUrl]
       - Label: { default: "Sign-in (OIDC, optional)" }
@@ -18,15 +18,22 @@ Metadata:
       - Label: { default: Runner network }
         Parameters: [ExistingSubnetMap, ExistingSecurityGroupIds, VpcCidr, AvailabilityZoneCount]
     ParameterLabels:
-      ServerImageUri: { default: "Server image URI (private ECR, this Region)" }
+      ServerSourceImage: { default: "Server image to copy into this stack's ECR repository (by digest)" }
+      ServerImageUri: { default: "Override: server image already in private ECR, this Region; empty copies ServerSourceImage" }
       ExistingSubnetMap: { default: "Existing subnets (az=subnet-id,...); empty creates a VPC" }
       OidcIssuer: { default: "OIDC issuer URL; empty means admin token only" }
 
 Parameters:
+  ServerSourceImage:
+    Type: String
+    Default: ""
+    Description: spotlane-server AWS image (linux/arm64, or an index that contains it) in a public registry, by digest. The stack copies it into its own private ECR repository. Ignored when ServerImageUri is set.
+    AllowedPattern: '^$|^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+@sha256:[a-f0-9]{64}$'
   ServerImageUri:
     Type: String
-    Description: spotlane-server arm64 container image in a private Amazon ECR repository in this Region, by tag or digest (digest recommended).
-    AllowedPattern: '^[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/[a-z0-9._/-]+(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$'
+    Default: ""
+    Description: Optional override. spotlane-server arm64 container image already in a private Amazon ECR repository in this Region, by tag or digest (digest recommended). When set, no image is copied.
+    AllowedPattern: '^$|^[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/[a-z0-9._/-]+(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$'
   LambdaMemoryMB:
     Type: Number
     Default: 512
@@ -137,6 +144,10 @@ Parameters:
     AllowedValues: ["2", "3"]
 
 Rules:
+  ServerImageSource:
+    Assertions:
+      - Assert: !Or [!Not [!Equals [!Ref ServerSourceImage, ""]], !Not [!Equals [!Ref ServerImageUri, ""]]]
+        AssertDescription: Set ServerSourceImage (the release's image, copied into this stack's ECR repository) or ServerImageUri (an image already in private ECR in this Region).
   OidcComplete:
     RuleCondition: !Not [!Equals [!Ref OidcIssuer, ""]]
     Assertions:
@@ -146,6 +157,8 @@ Rules:
         AssertDescription: Set at least one of OidcAllowedEmails, OidcAllowedDomains or OidcAllowedGroups when OidcIssuer is set.
 
 Conditions:
+  UseServerImageOverride: !Not [!Equals [!Ref ServerImageUri, ""]]
+  CopyServerImage: !Not [!Condition UseServerImageOverride]
   CreateNetwork: !Equals [!Ref ExistingSubnetMap, ""]
   ThreeAZs: !And [!Condition CreateNetwork, !Equals [!Ref AvailabilityZoneCount, "3"]]
   HasExistingSGs: !Not [!Equals [!Join ["", !Ref ExistingSecurityGroupIds], ""]]
@@ -550,6 +563,264 @@ Resources:
                 - !If [HasAllowedGroups, !Sub ["  allowedGroups: [\"${L}\"]", { L: !Join ["\", \"", !Split [",", !Ref OidcAllowedGroups]] }], ""]
             - ""
 
+  ServerRepository:
+    Type: AWS::ECR::Repository
+    Condition: CopyServerImage
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      EmptyOnDelete: true
+      ImageTagMutability: IMMUTABLE
+      ImageScanningConfiguration: { ScanOnPush: true }
+      EncryptionConfiguration: { EncryptionType: AES256 }
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Keep the last 5 server images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":5},"action":{"type":"expire"}}]}'
+      RepositoryPolicyText:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: LambdaECRImageRetrievalPolicy
+            Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref "AWS::AccountId" }
+              ArnLike: { "aws:SourceArn": !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-server" }
+
+  ImageCopyBuildLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: CopyServerImage
+    Properties:
+      LogGroupName: !Sub "/aws/codebuild/${AWS::StackName}-image-copy"
+      RetentionInDays: !Ref LogRetentionDays
+
+  ImageCopyBuildRole:
+    Type: AWS::IAM::Role
+    Condition: CopyServerImage
+    Properties:
+      Description: CodeBuild project that copies the server image into the stack's ECR repository
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: codebuild.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref "AWS::AccountId" }
+      Policies:
+        - PolicyName: image-copy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub "${ImageCopyBuildLogGroup.Arn}:*"
+              - Sid: RegistryLogin
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Sid: PushServerImage
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:CompleteLayerUpload
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:InitiateLayerUpload
+                  - ecr:PutImage
+                  - ecr:UploadLayerPart
+                Resource: !GetAtt ServerRepository.Arn
+
+  ImageCopyProject:
+    Type: AWS::CodeBuild::Project
+    Condition: CopyServerImage
+    Properties:
+      Description: Copies the spotlane-server image by digest into the stack's ECR repository
+      ServiceRole: !GetAtt ImageCopyBuildRole.Arn
+      Artifacts: { Type: NO_ARTIFACTS }
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/amazonlinux-x86_64-standard:5.0
+        ImagePullCredentialsType: CODEBUILD
+        PrivilegedMode: false
+        EnvironmentVariables:
+          - { Name: REPOSITORY_URI, Type: PLAINTEXT, Value: !GetAtt ServerRepository.RepositoryUri }
+          - { Name: CRANE_VERSION, Type: PLAINTEXT, Value: v0.22.1 }
+          - { Name: CRANE_SHA256, Type: PLAINTEXT, Value: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0 }
+      Source:
+        Type: NO_SOURCE
+        BuildSpec: |
+          version: 0.2
+          env:
+            shell: bash
+          phases:
+            install:
+              commands:
+                - test -n "$SOURCE_IMAGE" && test -n "$DEST_TAG"
+                - curl -fsSL --retry 3 -o /tmp/crane.tar.gz "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+                - echo "${CRANE_SHA256}  /tmp/crane.tar.gz" | sha256sum -c -
+                - tar -xzf /tmp/crane.tar.gz -C /usr/local/bin crane
+            build:
+              commands:
+                - aws ecr get-login-password | crane auth login --username AWS --password-stdin "${REPOSITORY_URI%%/*}"
+                - |
+                  if crane digest "${REPOSITORY_URI}:${DEST_TAG}" >/dev/null 2>&1; then
+                    echo "${REPOSITORY_URI}:${DEST_TAG} already exists"
+                  else
+                    platform="$(crane --platform linux/arm64 config "$SOURCE_IMAGE" | jq -r '.os + "/" + .architecture')"
+                    test "$platform" = linux/arm64 || { echo "source image is $platform, need linux/arm64" >&2; exit 1; }
+                    crane --platform linux/arm64 copy "$SOURCE_IMAGE" "${REPOSITORY_URI}:${DEST_TAG}"
+                  fi
+                - crane digest "${REPOSITORY_URI}:${DEST_TAG}"
+      TimeoutInMinutes: 8
+      QueuedTimeoutInMinutes: 5
+      LogsConfig:
+        CloudWatchLogs: { Status: ENABLED, GroupName: !Ref ImageCopyBuildLogGroup }
+
+  ImageCopyFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: CopyServerImage
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-image-copy"
+      RetentionInDays: !Ref LogRetentionDays
+
+  ImageCopyFunctionRole:
+    Type: AWS::IAM::Role
+    Condition: CopyServerImage
+    Properties:
+      Description: Custom resource that runs the image copy build and reports the copied digest
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref "AWS::AccountId" }
+      Policies:
+        - PolicyName: image-copy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub "${ImageCopyFunctionLogGroup.Arn}:*"
+              - Sid: RunBuild
+                Effect: Allow
+                Action: [codebuild:BatchGetBuilds, codebuild:StartBuild, codebuild:StopBuild]
+                Resource: !GetAtt ImageCopyProject.Arn
+              - Sid: ReadDigest
+                Effect: Allow
+                Action: ecr:DescribeImages
+                Resource: !GetAtt ServerRepository.Arn
+
+  ImageCopyFunction:
+    Type: AWS::Lambda::Function
+    Condition: CopyServerImage
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-image-copy"
+      Description: CloudFormation custom resource that copies the server image into the stack's ECR repository
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      MemorySize: 128
+      Timeout: 900
+      Role: !GetAtt ImageCopyFunctionRole.Arn
+      LoggingConfig: { LogGroup: !Ref ImageCopyFunctionLogGroup }
+      Code:
+        ZipFile: |
+          import json
+          import time
+          import urllib.request
+
+          import boto3
+
+          ecr = boto3.client("ecr")
+          codebuild = boto3.client("codebuild")
+
+
+          def send(event, status, reason, physical_id, data=None):
+              body = json.dumps({
+                  "Status": status,
+                  "Reason": reason[:2000],
+                  "PhysicalResourceId": physical_id,
+                  "StackId": event["StackId"],
+                  "RequestId": event["RequestId"],
+                  "LogicalResourceId": event["LogicalResourceId"],
+                  "NoEcho": False,
+                  "Data": data or {},
+              }).encode()
+              request = urllib.request.Request(event["ResponseURL"], data=body, method="PUT", headers={"Content-Type": ""})
+              with urllib.request.urlopen(request, timeout=60) as response:
+                  print("response sent:", status, response.status)
+
+
+          def find(repository, tag):
+              try:
+                  images = ecr.describe_images(repositoryName=repository, imageIds=[{"imageTag": tag}])["imageDetails"]
+              except ecr.exceptions.ImageNotFoundException:
+                  return None
+              return images[0]["imageDigest"] if images else None
+
+
+          def copy(props, context):
+              repository, tag = props["RepositoryName"], props["Tag"]
+              digest = find(repository, tag)
+              if digest:
+                  return digest
+              build_id = codebuild.start_build(
+                  projectName=props["ProjectName"],
+                  environmentVariablesOverride=[
+                      {"name": "SOURCE_IMAGE", "value": props["SourceImage"], "type": "PLAINTEXT"},
+                      {"name": "DEST_TAG", "value": tag, "type": "PLAINTEXT"},
+                  ],
+              )["build"]["id"]
+              print("started", build_id)
+              while context.get_remaining_time_in_millis() > 60000:
+                  time.sleep(15)
+                  status = codebuild.batch_get_builds(ids=[build_id])["builds"][0]["buildStatus"]
+                  if status == "IN_PROGRESS":
+                      continue
+                  if status != "SUCCEEDED":
+                      raise RuntimeError(f"image copy build {build_id} ended with {status}; see its CodeBuild logs")
+                  digest = find(repository, tag)
+                  if not digest:
+                      raise RuntimeError(f"image copy build {build_id} succeeded but {repository}:{tag} is missing")
+                  return digest
+              codebuild.stop_build(id=build_id)
+              raise RuntimeError(f"image copy build {build_id} did not finish in time and was stopped")
+
+
+          def handler(event, context):
+              print(json.dumps({k: v for k, v in event.items() if k != "ResponseURL"}))
+              physical_id = event.get("PhysicalResourceId") or context.log_stream_name
+              try:
+                  if event["RequestType"] == "Delete":
+                      send(event, "SUCCESS", "images stay until the repository is deleted", physical_id)
+                      return
+                  props = event["ResourceProperties"]
+                  physical_id = f'{props["RepositoryName"]}:{props["Tag"]}'
+                  digest = copy(props, context)
+                  send(event, "SUCCESS", f"{props['SourceImage']} copied as {digest}", physical_id, {"ImageDigest": digest})
+              except Exception as error:
+                  print("failed:", repr(error))
+                  send(event, "FAILED", str(error) or repr(error), physical_id)
+
+  ServerImageCopy:
+    Type: Custom::ServerImageCopy
+    Condition: CopyServerImage
+    Properties:
+      ServiceToken: !GetAtt ImageCopyFunction.Arn
+      ServiceTimeout: "960"
+      SourceImage: !Ref ServerSourceImage
+      RepositoryName: !Ref ServerRepository
+      ProjectName: !Ref ImageCopyProject
+      Tag: !Sub
+        - "sha256-${Hex}"
+        - Hex: !Select [1, !Split ["@sha256:", !Ref ServerSourceImage]]
+
   ServerLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -580,10 +851,13 @@ Resources:
               - Sid: PullServerImage
                 Effect: Allow
                 Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
-                Resource: !Sub
-                  - "arn:${AWS::Partition}:ecr:${AWS::Region}:${Account}:repository/${Repo}"
-                  - Account: !Select [0, !Split [".", !Ref ServerImageUri]]
-                    Repo: !Select [0, !Split ["@", !Select [0, !Split [":", !Select [1, !Split ["amazonaws.com/", !Ref ServerImageUri]]]]]]
+                Resource: !If
+                  - UseServerImageOverride
+                  - !Sub
+                    - "arn:${AWS::Partition}:ecr:${AWS::Region}:${Account}:repository/${Repo}"
+                    - Account: !Select [0, !Split [".", !Ref ServerImageUri]]
+                      Repo: !Select [0, !Split ["@", !Select [0, !Split [":", !Select [1, !Split ["amazonaws.com/", !Ref ServerImageUri]]]]]]
+                  - !GetAtt ServerRepository.Arn
               - Sid: ReadConfig
                 Effect: Allow
                 Action: ssm:GetParameter
@@ -682,7 +956,11 @@ Resources:
       FunctionName: !Sub "${AWS::StackName}-server"
       Description: Spotlane control plane (spotlane-server behind Lambda Web Adapter)
       PackageType: Image
-      Code: { ImageUri: !Ref ServerImageUri }
+      Code:
+        ImageUri: !If
+          - UseServerImageOverride
+          - !Ref ServerImageUri
+          - !Sub "${ServerRepository.RepositoryUri}@${ServerImageCopy.ImageDigest}"
       Architectures: [arm64]
       MemorySize: !Ref LambdaMemoryMB
       Timeout: 60
@@ -834,3 +1112,13 @@ Outputs:
     Value: !GetAtt RunnerRole.Arn
   ServerFunctionName:
     Value: !Ref ServerFunction
+  ServerImage:
+    Description: Image the control plane function runs.
+    Value: !If
+      - UseServerImageOverride
+      - !Ref ServerImageUri
+      - !Sub "${ServerRepository.RepositoryUri}@${ServerImageCopy.ImageDigest}"
+  ServerRepositoryName:
+    Condition: CopyServerImage
+    Description: Private ECR repository the stack copies the server image into.
+    Value: !Ref ServerRepository
