@@ -226,6 +226,23 @@ resource "google_firestore_field" "ephemeral_ttl" {
   index_config {}
 }
 
+resource "google_firestore_field" "spend_ttl" {
+  database   = google_firestore_database.this.name
+  collection = "spend"
+  field      = "expireAt"
+
+  ttl_config {}
+  index_config {}
+}
+
+resource "google_firestore_field" "spend_repo_exemption" {
+  database   = google_firestore_database.this.name
+  collection = "spend"
+  field      = "repo"
+
+  index_config {}
+}
+
 resource "google_storage_bucket" "blobs" {
   name                        = "${var.project_id}-${var.name}"
   location                    = var.region
