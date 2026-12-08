@@ -197,11 +197,26 @@ resource containers 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containe
             {
               path: '/ord/?'
             }
+            {
+              path: '/hist/?'
+            }
           ]
           excludedPaths: [
             {
               path: '/*'
             }
+          ]
+          compositeIndexes: [
+            [
+              {
+                path: '/hist'
+                order: 'ascending'
+              }
+              {
+                path: '/ord'
+                order: 'descending'
+              }
+            ]
           ]
         }
       }
