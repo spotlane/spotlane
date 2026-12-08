@@ -147,6 +147,20 @@ resource "google_firestore_index" "jobs_state_queued_desc" {
   }
 }
 
+resource "google_firestore_index" "jobs_history_queued_desc" {
+  database   = google_firestore_database.this.name
+  collection = "jobs"
+
+  fields {
+    field_path = "historyKey"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "queuedAt"
+    order      = "DESCENDING"
+  }
+}
+
 resource "google_firestore_index" "instances_org_state_launched_desc" {
   database   = google_firestore_database.this.name
   collection = "instances"
@@ -209,6 +223,23 @@ resource "google_firestore_field" "ephemeral_ttl" {
   field      = "expireAt"
 
   ttl_config {}
+  index_config {}
+}
+
+resource "google_firestore_field" "spend_ttl" {
+  database   = google_firestore_database.this.name
+  collection = "spend"
+  field      = "expireAt"
+
+  ttl_config {}
+  index_config {}
+}
+
+resource "google_firestore_field" "spend_repo_exemption" {
+  database   = google_firestore_database.this.name
+  collection = "spend"
+  field      = "repo"
+
   index_config {}
 }
 

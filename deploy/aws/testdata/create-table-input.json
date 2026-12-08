@@ -23,6 +23,14 @@
     {
       "AttributeName": "gsi2sk",
       "AttributeType": "S"
+    },
+    {
+      "AttributeName": "gsi3pk",
+      "AttributeType": "S"
+    },
+    {
+      "AttributeName": "gsi3sk",
+      "AttributeType": "S"
     }
   ],
   "BillingMode": "PAY_PER_REQUEST",
@@ -52,6 +60,22 @@
         },
         {
           "AttributeName": "gsi2sk",
+          "KeyType": "RANGE"
+        }
+      ],
+      "Projection": {
+        "ProjectionType": "ALL"
+      }
+    },
+    {
+      "IndexName": "byJobHistory",
+      "KeySchema": [
+        {
+          "AttributeName": "gsi3pk",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "gsi3sk",
           "KeyType": "RANGE"
         }
       ],

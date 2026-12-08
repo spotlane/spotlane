@@ -42,7 +42,16 @@ job, spot preferred) are created by the server in a separate resource group.
 Transcribed from `internal/platform/azure/store.go` `Containers()` / `IndexingPolicy()` /
 `PartitionKeyPath` (spotlane-server): containers `jobs`, `instances`, `settings`; partition key
 `{"kind":"Hash","paths":["/pk"],"version":2}`; indexing policy
-`{"automatic":true,"indexingMode":"consistent","includedPaths":[{"path":"/orgId/?"},{"path":"/state/?"},{"path":"/ord/?"}],"excludedPaths":[{"path":"/*"}]}`.
+`{"automatic":true,"indexingMode":"consistent","includedPaths":[{"path":"/orgId/?"},{"path":"/state/?"},{"path":"/ord/?"},{"path":"/hist/?"}],"excludedPaths":[{"path":"/*"}],"compositeIndexes":[[{"path":"/hist","order":"ascending"},{"path":"/ord","order":"descending"}]]}`;
+`defaultTtl: -1` (`PerItemTTL`) on every container, so items that carry a `ttl` expire and all
+others never do: ephemeral entries in `settings` and hourly spend buckets in `jobs` (kept
+`platform.SpendRetention`, 400 days, after their hour). On serverless accounts the deletion of
+expired items is billed in RU like a delete.
+The `/hist` paths serve the job history used by triage (recent runs of the same job, newest
+first, one single-partition query); a two-property `ORDER BY` needs that composite index, so
+redeploy the template before rolling out a server that queries history. Updating the policy
+starts an online index transformation; jobs written by older server versions have no `hist`
+and simply do not appear in history, so no backfill is needed.
 Serverless: no throughput on the database or containers. Local (key) auth is disabled, so only
 Entra ID data-plane RBAC works.
 

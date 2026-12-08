@@ -18,7 +18,7 @@ agent on VM ─▶ Function URL ─┘        ▲   ▲                  │
 | `AWS::ECR::Repository` | Private copy of the server image (see [Server image](#server-image)): immutable tags, scan on push, AES256, keeps the last 5 images, deleted with its images on stack deletion. Not created with `ServerImageUri`. |
 | `AWS::CodeBuild::Project` + `Custom::ServerImageCopy` | Copy `ServerSourceImage` into the repository with `crane` and return the copied digest. A small inline Python Lambda (`python3.13`) runs the build for CloudFormation. Not created with `ServerImageUri`. |
 | `AWS::Lambda::Url` | `AuthType: NONE`, buffered. Webhooks and agents call it. |
-| `AWS::DynamoDB::Table` | Exactly `CreateTableInput` from the server (on-demand, `pk`/`sk`, GSIs `byOrgState` and `byState`, projection `ALL`), plus TTL on `expiresAt` (the server's `TimeToLiveInput`; ephemeral entries carry it in Unix seconds and DynamoDB deletes them after expiry). Retained on delete. |
+| `AWS::DynamoDB::Table` | Exactly `CreateTableInput` from the server (on-demand, `pk`/`sk`, GSIs `byOrgState`, `byState` and `byJobHistory`, projection `ALL`), plus TTL on `expiresAt` (the server's `TimeToLiveInput`; ephemeral entries and hourly spend buckets carry it in Unix seconds and DynamoDB deletes them after expiry, without consuming write capacity; spend buckets expire `platform.SpendRetention`, 400 days, after their hour). Retained on delete. |
 | `AWS::SQS::Queue` ×2 | Standard queue, `DelaySeconds=0`, visibility 360 s, redrive to a DLQ after 5 receives, SSE-SQS. |
 | `AWS::Lambda::EventSourceMapping` | Queue → function, `ReportBatchItemFailures`, batch 5, no batching window, max concurrency 10. |
 | `AWS::Scheduler::Schedule` | `rate(1 minute)`, flexible window off, no retries (the next tick follows anyway). |
@@ -523,9 +523,19 @@ gateway costs far more at low volume, so the template does not create one.
 - **Switching** from `ServerImageUri` to the copy (clear `ServerImageUri`) creates the repository and
   copies the image; the other way deletes the stack's repository after the function moved to the
   override image.
-- **Template upgrades** that change the table's key schema or indexes would replace the table; the
-  `DeletionPolicy: Retain` keeps the old one, but the server would start empty. The table definition
-  is pinned to the server's `CreateTableInput` by `scripts/check-against-server.sh`.
+- **Template upgrades** that change the table's key schema would replace the table; the
+  `DeletionPolicy: Retain` keeps the old one, but the server would start empty. Adding or removing
+  one global secondary index per stack update is done in place (more than one in the same update
+  fails). The table definition is pinned to the server's `CreateTableInput` by
+  `scripts/check-against-server.sh`.
+- **Upgrading to a template that adds `byJobHistory`** (job history for triage): CloudFormation
+  starts the index build and continues without waiting; DynamoDB backfills existing items, and the
+  index cannot be queried until it is `ACTIVE`. Update in two steps: first the new
+  `template.yaml` with your current `ServerSourceImage`/`ServerImageUri`, wait until
+  `aws dynamodb describe-table --table-name <table> --query "Table.GlobalSecondaryIndexes[?IndexName=='byJobHistory'].IndexStatus"`
+  shows `ACTIVE`, then the new image. Otherwise the history endpoint fails and triage runs without
+  history until the index is active. Jobs last written by an older server have no history key
+  and are not in the index; history fills in with new runs, no backfill is needed.
 - Config-only changes (images, CI app ID, subnets, `Oidc*` parameters) rewrite the SSM parameter and change
   `SPOTLANE_CONFIG_REVISION`, which makes Lambda start fresh execution environments.
 
