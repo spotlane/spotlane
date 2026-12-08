@@ -42,8 +42,11 @@ job, spot preferred) are created by the server in a separate resource group.
 Transcribed from `internal/platform/azure/store.go` `Containers()` / `IndexingPolicy()` /
 `PartitionKeyPath` (spotlane-server): containers `jobs`, `instances`, `settings`; partition key
 `{"kind":"Hash","paths":["/pk"],"version":2}`; indexing policy
-`{"automatic":true,"indexingMode":"consistent","includedPaths":[{"path":"/orgId/?"},{"path":"/state/?"},{"path":"/ord/?"}],"excludedPaths":[{"path":"/*"}]}`.
-Serverless: no throughput on the database or containers. Local (key) auth is disabled, so only
+`{"automatic":true,"indexingMode":"consistent","includedPaths":[{"path":"/orgId/?"},{"path":"/state/?"},{"path":"/ord/?"}],"excludedPaths":[{"path":"/*"}]}`;
+`defaultTtl: -1` (`PerItemTTL`) on every container, so items that carry a `ttl` expire and all
+others never do: ephemeral entries in `settings` and hourly spend buckets in `jobs` (kept
+`platform.SpendRetention`, 400 days, after their hour). On serverless accounts the deletion of
+expired items is billed in RU like a delete. Serverless: no throughput on the database or containers. Local (key) auth is disabled, so only
 Entra ID data-plane RBAC works.
 
 ### `server.yaml` delivery

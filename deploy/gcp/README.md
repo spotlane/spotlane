@@ -17,7 +17,7 @@ control plane, not by Terraform.
 |---|---|---|
 | Cloud Run service (public) | `spotlane` | min 0 instances, invoker IAM check disabled, serves CI webhooks, agent API, UI. `SPOTLANE_ROUTES=public` |
 | Cloud Run service (internal) | `spotlane-internal` | min 0 instances, ingress internal-only, invoker IAM enforced, serves `/internal/v1/*` only. `SPOTLANE_ROUTES=internal` |
-| Firestore Native database | `(default)` | plus the 12 composite indexes below, a single-field index exemption for `body` and a TTL policy on `ephemeral.expireAt` |
+| Firestore Native database | `(default)` | plus the 12 composite indexes below, single-field index exemptions for `body` and `spend.repo`, and TTL policies on `ephemeral.expireAt` and `spend.expireAt` |
 | Cloud Tasks queue | `spotlane` | HTTP push to the internal service with OIDC |
 | Cloud Scheduler job | `spotlane-tick` | every minute, `POST /internal/v1/tick` on the internal service with OIDC |
 | Cloud Storage bucket | `<project>-spotlane` | uniform access, public access prevention, soft delete off, lifecycle on `telemetry/` and `bootstrap/` |
@@ -137,6 +137,13 @@ never queried), as the platform README allows. When `Indexes()` changes, this ta
 (`CollectionEphemeral`/`FieldExpireAt` in `internal/platform/gcp/ephemeral.go`), so Firestore
 deletes expired ephemeral entries, typically within 24 hours of expiry; the server ignores
 expired entries until then. The field is also exempted from single-field indexing.
+
+`spend_ttl` sets the same kind of policy on `expireAt` in the `spend` collection (hourly spend
+buckets, `CollectionSpend` in `internal/platform/gcp/spend.go`); the server sets it to the end of
+the bucket's hour plus `platform.SpendRetention` (400 days). TTL deletes are billed as document
+deletes and have no free quota. `spend_repo_exemption` exempts the per-repository map `repo` on
+`spend` from single-field indexing: it is never queried, and Firestore would otherwise index every
+repository key of every bucket.
 
 ## IAM
 

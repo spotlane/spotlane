@@ -1002,6 +1002,7 @@
               "properties": {
                 "resource": {
                   "id": "[createArray('jobs', 'instances', 'settings')[copyIndex()]]",
+                  "defaultTtl": -1,
                   "partitionKey": {
                     "kind": "Hash",
                     "paths": [

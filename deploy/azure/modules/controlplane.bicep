@@ -177,6 +177,7 @@ resource containers 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containe
     properties: {
       resource: {
         id: c
+        defaultTtl: -1
         partitionKey: {
           kind: 'Hash'
           paths: [
