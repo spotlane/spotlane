@@ -26,7 +26,7 @@ control plane, not by Terraform.
 | Secret Manager | `spotlane-server-config` | the rendered `server.yaml`, mounted read-only at `/etc/spotlane/server.yaml` |
 | (all secrets) | | user-managed replication in `region` (or `secret_replica_locations`); see [Locked-down organizations](#locked-down-organizations) |
 | VPC network + one subnet per runner region | `spotlane-runners` | no firewall rules, so only the implied deny-ingress / allow-egress rules apply. Not created when `runner_subnetworks` is set |
-| Cloud Router + Cloud NAT per runner region | `spotlane-runners-REGION` | only with `runner_nat`: NAT for the runner subnet |
+| Cloud Router + Cloud NAT per runner region | `spotlane-runners-REGION` | only with `runner_nat`: NAT for the runner subnet, automatic or `runner_nat_addresses` IPs |
 | Artifact Registry remote repository | `spotlane-ghcr` | only with `artifact_registry_mirror`: proxies `https://ghcr.io` in `region` |
 | KMS key grants | — | only with `kms_key` (and `kms_grant_iam`): `roles/cloudkms.cryptoKeyEncrypterDecrypter` for each service agent |
 | Service accounts | `spotlane-controller`, `spotlane-scheduler`, `spotlane-runner` | see [IAM](#iam) |
@@ -110,6 +110,107 @@ start, so the first list query does not fail for a missing index.
 Pass a digest-pinned image explicitly (`-var image=ghcr.io/spotlane/spotlane-server@sha256:…`);
 tags are rejected.
 
+### Run the installer from your own pipeline
+
+Organizations that deploy only from a self-contained workflow in their own infrastructure
+repository, with workload identity federation pinned to that repository and an attribute
+condition such as `assertion.workflow_ref == assertion.job_workflow_ref`, cannot call a
+reusable workflow from another repository. Keep the whole deploy in one workflow there instead.
+The repository holds `terraform.tfvars` and a `backend.tf` with the GCS backend (see
+[Secrets and Terraform state](#secrets-and-terraform-state)); the workflow downloads and verifies
+the release bundle, adds those two files and applies.
+
+`.github/workflows/spotlane-gcp.yml` in the infrastructure repository:
+
+```yaml
+name: spotlane-gcp
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Spotlane release (vX.Y.Z)
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: spotlane-gcp
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment: spotlane-prod
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      TF_IN_AUTOMATION: "1"
+      TF_VAR_github_private_key: ${{ secrets.SPOTLANE_GITHUB_APP_PRIVATE_KEY }}
+      TF_VAR_github_webhook_secret: ${{ secrets.SPOTLANE_GITHUB_WEBHOOK_SECRET }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        with:
+          workload_identity_provider: ${{ vars.SPOTLANE_WIF_PROVIDER }}
+          service_account: ${{ vars.SPOTLANE_DEPLOY_SERVICE_ACCOUNT }}
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+
+      - name: Download and verify the release bundle
+        run: |
+          gh release download "$VERSION" -R spotlane/spotlane \
+            -p "spotlane-gcp-$VERSION.tar.gz" -p 'installers-checksums.txt*'
+          cosign verify-blob installers-checksums.txt \
+            --bundle installers-checksums.txt.sigstore.json \
+            --certificate-identity-regexp '^https://github\.com/spotlane/spotlane-server/\.github/workflows/release\.yml@refs/heads/main$' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          sha256sum --ignore-missing -c installers-checksums.txt
+          tar -xzf "spotlane-gcp-$VERSION.tar.gz"
+          cp spotlane/terraform.tfvars spotlane/backend.tf "spotlane-gcp-$VERSION/"
+
+      - name: Plan
+        working-directory: spotlane-gcp-${{ inputs.version }}
+        run: |
+          terraform init -input=false -lockfile=readonly
+          terraform plan -input=false -out=tfplan
+
+      - name: Apply
+        working-directory: spotlane-gcp-${{ inputs.version }}
+        run: terraform apply -input=false tfplan
+```
+
+The actions are pinned by commit: `actions/checkout` v7.0.1, `google-github-actions/auth` v3.0.0,
+`hashicorp/setup-terraform` v4.0.1, `sigstore/cosign-installer` v4.1.4 (installs cosign v3.1.5).
+Notes:
+
+- The workflow uses no `uses:` of another repository's workflow, so `job_workflow_ref` equals
+  `workflow_ref` and a condition pinned to the infrastructure repository holds.
+- `SPOTLANE_DEPLOY_SERVICE_ACCOUNT` needs the roles under
+  [Installer principal](#installer-principal) plus `roles/storage.objectUser` on the state
+  bucket; the WIF principal needs `roles/iam.workloadIdentityUser` on it. Direct WIF without a
+  service account also works if every role is granted to the principal instead.
+- The private key and webhook secret reach Terraform as ephemeral `TF_VAR_…` variables: they are
+  written to Secret Manager through write-only arguments and never stored in the plan file or
+  state. They are written only when `ci_secrets_version` in `terraform.tfvars` is `≥ 1`; increment
+  it to rotate. Both the plan and the apply step see them, as Terraform requires for ephemeral
+  values with a saved plan.
+- The `spotlane-prod` environment can require a reviewer before the job starts. To review the
+  plan itself, split Plan and Apply into two jobs and pass `tfplan` as an artifact.
+- Run it on GitHub-hosted runners (or anything other than this install's runners), so an
+  upgrade does not depend on the runners it changes.
+- Enable `cloudresourcemanager.googleapis.com` in the project once before the first run.
+
 ### Image source
 
 Cloud Run pulls the image straight from GHCR. Google's Cloud Run deployment docs say Cloud Run
@@ -154,6 +255,7 @@ in the module.
 | `runner_subnetworks` | `{}` | Existing subnetworks, `region => projects/HOST/regions/REGION/subnetworks/NAME` (or the https self-link). Creates no network; see [Shared VPC](#shared-vpc-and-existing-subnetworks) |
 | `runner_external_ip` | `true` | Ephemeral external IPv4 per runner. `false`: no external IP, egress through Cloud NAT (`runner_nat`, or the host's NAT with `runner_subnetworks`; see [Networking](#networking-and-cost)) |
 | `runner_nat` | `false` | Create a Cloud Router and Cloud NAT gateway per runner region on the module's own network. Rejected with `runner_subnetworks`. With `runner_external_ip = false` and no `runner_subnetworks`, it must be `true` |
+| `runner_nat_addresses` | `{}` | Reserved static addresses per runner region (`region => [projects/PROJECT/regions/REGION/addresses/NAME, …]`) in `project_id`; switches NAT to `MANUAL_ONLY`. Needs `runner_nat` and one entry per runner region. See [Static egress IPs](#static-egress-ips) |
 | `secret_replica_locations` | `[region]` | Secret Manager user-managed replica locations |
 | `secret_automatic_replication` | `false` | Keep automatic replication (only to avoid replacing secrets on installs from before this option; see [Upgrade](#upgrade)) |
 | `artifact_registry_mirror` | `false` | Pull the image through an Artifact Registry remote repository of ghcr.io |
@@ -301,6 +403,7 @@ Run it keyless (workload identity federation or an attached service account); no
 | Egress | `runner_external_ip = true` (the org must allow external IPs), or `false` with Cloud NAT on the runner subnet, owned by the host |
 | Firewall | egress only, the implied allow-egress is enough. No ingress rule. Optional IAP SSH: `35.235.240.0/20` to `tcp:22`, target service account `spotlane-runner@PROJECT` |
 | Routes | runners use the host's routes, including future VPN or Interconnect routes |
+| Untrusted code | prefer the [isolated own network](#isolated-network-for-untrusted-code) over Shared VPC for runners that build fork or untrusted pull requests |
 
 Subnet size: one IP per running runner VM; nothing else uses the subnet (no Direct VPC egress,
 no load balancer, no PSC). Deleted VMs release their IP at once. Size for peak concurrency plus
@@ -532,6 +635,66 @@ network add `runner_nat = true`: one Cloud Router and NAT gateway per runner reg
 runner subnet only, automatic NAT IPs, dynamic port allocation (64 to 4,096 ports per VM, for
 parallel downloads), error logging. Under Shared VPC the host provides NAT.
 
+### Static egress IPs
+
+Automatic NAT addresses and per-VM external IPs change, so they cannot be allowlisted. To give
+runners fixed egress IPs (for an artifact repository or firewall allowlist), reserve regional
+static addresses in `project_id` and pass them:
+
+```bash
+gcloud compute addresses create ci-egress-1 ci-egress-2 ci-egress-3 \
+  --region=REGION --project=PROJECT_ID
+```
+
+```hcl
+runner_external_ip = false
+runner_nat         = true
+runner_nat_addresses = {
+  "REGION" = [
+    "projects/PROJECT_ID/regions/REGION/addresses/ci-egress-1",
+    "projects/PROJECT_ID/regions/REGION/addresses/ci-egress-2",
+    "projects/PROJECT_ID/regions/REGION/addresses/ci-egress-3",
+  ]
+}
+```
+
+`terraform output runner_egress_ips` lists the IPs per region. The module only references the
+addresses: it never creates or releases them, so a reinstall or `terraform destroy` keeps the
+allowlisted IPs, and address reservation can stay with whoever owns IP allocation. Each address
+gives 64,512 NAT ports and a VM can take up to 4,096, so reserve at least
+`ceil(peak runners × 4096 / 64512)` per region (3 for 40 runners); with fewer, busy runners can
+run out of ports and new connections fail (logged as NAT errors).
+
+### Isolated network for untrusted code
+
+Runners that build pull requests from forks or other untrusted code should sit in a network that
+reaches nothing internal. The recommended setup is the module's own network:
+
+```hcl
+runner_external_ip = false
+runner_nat         = true
+```
+
+with no `runner_subnetworks`, no VPC peering, no VPN and no Shared VPC attachment added to
+`NAME-runners`. Runners then reach only the internet (through NAT) and Google APIs (Private Google
+Access), and have no east-west path to other workloads. Add `runner_nat_addresses` for fixed
+egress IPs.
+
+| | Isolated own network | Shared VPC (`runner_subnetworks`) |
+|---|---|---|
+| Reach into internal networks | none | everything the host network routes to (other service projects, VPN, Interconnect) unless host firewall rules deny it |
+| Who controls firewall and routes | the runner project | the host project's network admins |
+| NAT | `runner_nat`, managed by this module | the host's NAT |
+| Static egress IPs | `runner_nat_addresses` | the host's NAT addresses |
+| Host-side grants | none | `roles/compute.networkUser` on each subnet |
+| Fits | untrusted or fork PRs, public repositories | trusted internal code that needs private services (internal registries, databases over VPN) |
+| Runner identity | `spotlane-runner` with no roles in both | same |
+
+Under Shared VPC, untrusted jobs are contained only by host firewall rules: deny egress from the
+`spotlane-runner` service account to internal ranges if you must run them there. Isolation still
+depends on the runner service account having no roles and on jobs not receiving long-lived
+credentials; the network only removes lateral reach.
+
 ## Internal endpoint authentication on GCP
 
 ### Problem
@@ -713,6 +876,7 @@ had shipped yet) see these changes in `terraform plan`:
 | Own network with `runner_external_ip = false` and no NAT | plan fails the egress precondition | those runners could not reach GitHub, so nothing worked before either | set `runner_nat = true` (or `runner_external_ip = true`) |
 | `runner_nat` on or off | routers and NAT gateways created or destroyed | running VMs without external IPs lose egress while it is off | — |
 | `runner_image_projects` | `compute.imageUser` grants created | none | — |
+| `runner_nat_addresses` set or removed | NAT gateways updated in place (`AUTO_ONLY` ↔ `MANUAL_ONLY`) | connections in flight through the old IPs drop; do it with no jobs running | — |
 
 ## Teardown
 

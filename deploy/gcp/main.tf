@@ -28,6 +28,18 @@ locals {
     for r, s in var.runner_subnetworks : r => trimprefix(s, "https://www.googleapis.com/compute/v1/")
   } : { for r, s in google_compute_subnetwork.runners : r => s.id }
 
+  nat_manual = var.runner_nat && length(var.runner_nat_addresses) > 0
+  nat_address_ids = local.nat_manual ? {
+    for r, addrs in var.runner_nat_addresses : r => [for a in addrs : trimprefix(a, "https://www.googleapis.com/compute/v1/")]
+  } : {}
+  nat_addresses = merge([for r, addrs in local.nat_address_ids : {
+    for a in addrs : a => {
+      project       = split("/", a)[1]
+      runner_region = r
+      name          = split("/", a)[5]
+    }
+  }]...)
+
   ghcr_prefix   = "ghcr.io/"
   mirror_repo   = "${var.name}-ghcr"
   mirror_prefix = "${var.region}-docker.pkg.dev/${var.project_id}/${local.mirror_repo}/"
@@ -173,6 +185,14 @@ resource "terraform_data" "options_check" {
     precondition {
       condition     = local.shared_vpc || var.runner_external_ip || var.runner_nat
       error_message = "Runners in the module's own network need internet egress: set runner_external_ip = true or runner_nat = true."
+    }
+    precondition {
+      condition     = length(var.runner_nat_addresses) == 0 || (var.runner_nat && !local.shared_vpc && toset(keys(var.runner_nat_addresses)) == toset(keys(var.runner_regions)))
+      error_message = "runner_nat_addresses needs runner_nat = true on the module's own network, and one entry for every runner_regions region."
+    }
+    precondition {
+      condition     = alltrue([for a in values(local.nat_addresses) : a.project == var.project_id])
+      error_message = "runner_nat_addresses must be addresses in project_id: Cloud NAT uses addresses of its own project only."
     }
     precondition {
       condition     = !contains(var.runner_image_projects, var.project_id)

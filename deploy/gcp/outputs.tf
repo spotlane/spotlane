@@ -100,3 +100,10 @@ output "image_project_grants" {
     member  = google_service_account.controller.member
   }]
 }
+
+output "runner_egress_ips" {
+  description = "Static egress IPv4 addresses of runner VMs per region, from runner_nat_addresses, for allowlists. Empty with automatic NAT allocation or per-VM external IPs, whose addresses change."
+  value = {
+    for r, addrs in local.nat_address_ids : r => [for a in addrs : data.google_compute_address.nat[a].address]
+  }
+}

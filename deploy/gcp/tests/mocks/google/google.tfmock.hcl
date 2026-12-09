@@ -18,3 +18,9 @@ mock_data "google_storage_project_service_account" {
     member        = "serviceAccount:service-123456789012@gs-project-accounts.iam.gserviceaccount.com"
   }
 }
+
+mock_data "google_compute_address" {
+  defaults = {
+    address = "203.0.113.10"
+  }
+}

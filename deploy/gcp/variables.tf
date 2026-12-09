@@ -406,3 +406,16 @@ variable "runner_image_projects_grant_iam" {
   type        = bool
   default     = true
 }
+
+variable "runner_nat_addresses" {
+  description = "Reserved static external addresses for runner_nat, per runner region (region => [projects/PROJECT/regions/REGION/addresses/NAME or its https self-link]), in project_id. Set switches the gateways to MANUAL_ONLY so runner egress uses only these IPs. Empty uses automatic allocation. The module never creates or deletes these addresses."
+  type        = map(list(string))
+  default     = {}
+
+  validation {
+    condition = alltrue(flatten([for r, addrs in var.runner_nat_addresses : concat([length(addrs) > 0], [for a in addrs :
+      can(regex("^(https://www\\.googleapis\\.com/compute/v1/)?projects/[a-z0-9:.-]+/regions/${r}/addresses/[a-z0-9-]+$", a))
+    ])]))
+    error_message = "Each runner_nat_addresses value must be a non-empty list of projects/PROJECT/regions/REGION/addresses/NAME (optionally the https self-link) with REGION equal to its key."
+  }
+}

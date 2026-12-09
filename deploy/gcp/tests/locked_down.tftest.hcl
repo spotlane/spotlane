@@ -441,3 +441,118 @@ run "image_project_is_self_rejected" {
 
   expect_failures = [terraform_data.options_check]
 }
+
+run "nat_static_addresses" {
+  command = apply
+
+  variables {
+    runner_external_ip = false
+    runner_nat         = true
+    runner_nat_addresses = {
+      "europe-west3" = [
+        "projects/example-project/regions/europe-west3/addresses/ci-egress-1",
+        "https://www.googleapis.com/compute/v1/projects/example-project/regions/europe-west3/addresses/ci-egress-2",
+      ]
+    }
+  }
+
+  assert {
+    condition     = google_compute_router_nat.runners["europe-west3"].nat_ip_allocate_option == "MANUAL_ONLY"
+    error_message = "static addresses must switch the gateway to MANUAL_ONLY"
+  }
+
+  assert {
+    condition = toset(google_compute_router_nat.runners["europe-west3"].nat_ips) == toset([
+      "projects/example-project/regions/europe-west3/addresses/ci-egress-1",
+      "projects/example-project/regions/europe-west3/addresses/ci-egress-2",
+    ])
+    error_message = "the gateway must use exactly the given addresses"
+  }
+
+  assert {
+    condition     = data.google_compute_address.nat["projects/example-project/regions/europe-west3/addresses/ci-egress-2"].name == "ci-egress-2" && data.google_compute_address.nat["projects/example-project/regions/europe-west3/addresses/ci-egress-2"].region == "europe-west3"
+    error_message = "address lookups must parse the self-link"
+  }
+
+  assert {
+    condition     = output.runner_egress_ips == { "europe-west3" = ["203.0.113.10", "203.0.113.10"] }
+    error_message = "runner_egress_ips must list each address per region"
+  }
+}
+
+run "nat_automatic_by_default" {
+  command = apply
+
+  variables {
+    runner_external_ip = false
+    runner_nat         = true
+  }
+
+  assert {
+    condition     = google_compute_router_nat.runners["europe-west3"].nat_ip_allocate_option == "AUTO_ONLY" && length(data.google_compute_address.nat) == 0
+    error_message = "without runner_nat_addresses the gateway allocates automatically"
+  }
+
+  assert {
+    condition     = output.runner_egress_ips == {}
+    error_message = "no static egress IPs with automatic allocation"
+  }
+}
+
+run "nat_addresses_need_nat" {
+  command = plan
+
+  variables {
+    runner_nat_addresses = {
+      "europe-west3" = ["projects/example-project/regions/europe-west3/addresses/ci-egress-1"]
+    }
+  }
+
+  expect_failures = [terraform_data.options_check]
+}
+
+run "nat_addresses_cover_every_region" {
+  command = plan
+
+  variables {
+    runner_external_ip = false
+    runner_nat         = true
+    runner_regions = {
+      "europe-west3" = "10.80.0.0/20"
+      "europe-west4" = "10.80.16.0/20"
+    }
+    runner_nat_addresses = {
+      "europe-west3" = ["projects/example-project/regions/europe-west3/addresses/ci-egress-1"]
+    }
+  }
+
+  expect_failures = [terraform_data.options_check]
+}
+
+run "nat_addresses_in_project_only" {
+  command = plan
+
+  variables {
+    runner_external_ip = false
+    runner_nat         = true
+    runner_nat_addresses = {
+      "europe-west3" = ["projects/other-project/regions/europe-west3/addresses/ci-egress-1"]
+    }
+  }
+
+  expect_failures = [terraform_data.options_check]
+}
+
+run "nat_addresses_region_mismatch_rejected" {
+  command = plan
+
+  variables {
+    runner_external_ip = false
+    runner_nat         = true
+    runner_nat_addresses = {
+      "europe-west3" = ["projects/example-project/regions/europe-west4/addresses/ci-egress-1"]
+    }
+  }
+
+  expect_failures = [var.runner_nat_addresses]
+}

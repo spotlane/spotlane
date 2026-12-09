@@ -55,10 +55,11 @@ func gcpModuleFiles(t *testing.T) map[string]string {
 
 func TestGCPLocationsAreRegional(t *testing.T) {
 	allowed := map[string]bool{
-		"var.region":          true,
-		"local.firestore_loc": true,
-		"each.key":            true,
-		"replicas.value":      true,
+		"var.region":               true,
+		"local.firestore_loc":      true,
+		"each.key":                 true,
+		"replicas.value":           true,
+		"each.value.runner_region": true,
 	}
 	attr := regexp.MustCompile(`^\s*(location|location_id|region|storage_location|storage_locations)\s*=\s*(.+?)\s*$`)
 	derived := regexp.MustCompile(`^google_[a-z0-9_]+\.[a-z0-9_]+(\[[^\]]+\])?\.location$`)

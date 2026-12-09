@@ -38,7 +38,8 @@ resource "google_compute_router_nat" "runners" {
   name                                = "${var.name}-runners-${each.key}"
   router                              = each.value.name
   region                              = each.key
-  nat_ip_allocate_option              = "AUTO_ONLY"
+  nat_ip_allocate_option              = local.nat_manual ? "MANUAL_ONLY" : "AUTO_ONLY"
+  nat_ips                             = lookup(local.nat_address_ids, each.key, null)
   source_subnetwork_ip_ranges_to_nat  = "LIST_OF_SUBNETWORKS"
   enable_dynamic_port_allocation      = true
   enable_endpoint_independent_mapping = false
@@ -54,4 +55,12 @@ resource "google_compute_router_nat" "runners" {
     enable = true
     filter = "ERRORS_ONLY"
   }
+}
+
+data "google_compute_address" "nat" {
+  for_each = local.nat_addresses
+
+  project = each.value.project
+  region  = each.value.runner_region
+  name    = each.value.name
 }
