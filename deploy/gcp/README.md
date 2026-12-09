@@ -4,8 +4,6 @@ Terraform that installs the Spotlane control plane in one Google Cloud project. 
 serverless and scales to zero; runner VMs (Spot preferred) are created per CI job by the
 control plane, not by Terraform.
 
-[![Open in Cloud Shell](https://gstatic.com/cloudssh/images/open-btn.svg)](https://shell.cloud.google.com/cloudshell/editor?cloudshell_git_repo=https://github.com/spotlane/spotlane.git&cloudshell_git_branch=main&cloudshell_workspace=deploy/gcp&show=terminal)
-
 > **Requires a `spotlane-server` image that implements the changes in
 > [Server changes required](#server-changes-required).** Older images refuse the generated
 > `server.yaml` (unknown keys `internalURL`, `tickAuth`) and fail fast instead of running with
@@ -47,20 +45,34 @@ Prerequisites:
 - Terraform ≥ 1.11 (write-only arguments and ephemeral resources). Cloud Shell ships Terraform;
   check `terraform version` and install a newer official binary from
   https://developer.hashicorp.com/terraform/install if it is older.
-- The `spotlane-server` image reference, pinned by digest.
 - Runner images (Compute Engine images with the `spotlane` agent at `/usr/local/bin/spotlane`).
 - A CI integration: a GitHub App (`deploy/github-app`), GitLab (`deploy/gitlab`) or Buildkite
   (`deploy/buildkite`).
 
-Click **Open in Cloud Shell** (or clone the repository and `cd deploy/gcp`), then:
+### From a release (recommended)
+
+Each release has `spotlane-gcp-vX.Y.Z.tar.gz`, this module with `variable "image"` defaulting to
+the released `ghcr.io/spotlane/spotlane-server@sha256:…` digest. Do not set `image` yourself.
 
 ```bash
+VERSION=vX.Y.Z
+gh release download "$VERSION" -R spotlane/spotlane \
+  -p "spotlane-gcp-$VERSION.tar.gz" -p 'installers-checksums.txt*'
+cosign verify-blob installers-checksums.txt \
+  --bundle installers-checksums.txt.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/spotlane/spotlane-server/\.github/workflows/release\.yml@refs/heads/main$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+sha256sum --ignore-missing -c installers-checksums.txt
+tar -xzf "spotlane-gcp-$VERSION.tar.gz"
+cd "spotlane-gcp-$VERSION"
+
 cp terraform.tfvars.example terraform.tfvars
 $EDITOR terraform.tfvars
 
 export TF_VAR_github_private_key="$(cat spotlane-github-app.private-key.pem)"
 export TF_VAR_github_webhook_secret='…'
 
+gcloud services enable cloudresourcemanager.googleapis.com --project PROJECT_ID
 terraform init
 terraform apply
 ```
@@ -70,6 +82,25 @@ GitLab/Buildkite equivalents) and delete the local key file.
 
 The first `apply` takes a few minutes: Firestore composite indexes are built before the services
 start, so the first list query does not fail for a missing index.
+
+### From source
+
+[![Open in Cloud Shell](https://gstatic.com/cloudssh/images/open-btn.svg)](https://shell.cloud.google.com/cloudshell/editor?cloudshell_git_repo=https://github.com/spotlane/spotlane.git&cloudshell_git_branch=main&cloudshell_workspace=deploy/gcp&show=terminal)
+
+`deploy/gcp` on `main` (and the Cloud Shell button, which clones `main`) has no image default.
+Pass a digest-pinned image explicitly (`-var image=ghcr.io/spotlane/spotlane-server@sha256:…`);
+tags are rejected.
+
+### Image source
+
+Cloud Run pulls the image straight from GHCR. Google's Cloud Run deployment docs say Cloud Run
+can "directly use container images stored in Artifact Registry, or public images from Docker Hub
+or GitHub Container Registry"; private GHCR images need an Artifact Registry remote repository
+([Deploying container images](https://cloud.google.com/run/docs/deploying)). The release image is
+public, so no repository is created. Google recommends a remote repository for higher
+availability; it is not used yet (see [Open points](#open-points)). The multi-arch image includes
+`linux/amd64`, which Cloud Run requires
+([container contract](https://cloud.google.com/run/docs/container-contract)).
 
 ## Variables
 
@@ -430,15 +461,24 @@ prices).
 
 ## Upgrade
 
+Download and verify the new release bundle as in [Install](#from-a-release-recommended), copy
+`terraform.tfvars` and your backend configuration (or `terraform.tfstate` for local state) into it,
+then:
+
 ```bash
-git pull
-terraform init -upgrade   # only if versions.tf changed; the lock file pins providers
-terraform apply -var image=REGISTRY/spotlane-server@sha256:NEWDIGEST
+terraform init
+terraform plan
+terraform apply
 ```
 
+The new bundle carries the new image digest as the `image` default, so one `apply` changes the
+infrastructure and the image together. Terraform creates Firestore indexes and field settings
+before it rolls the Cloud Run services (`depends_on`), so a server that needs a new index never
+starts before the index exists. When a release only adds indexes or TTLs that an already running
+server does not need, applying an older bundle first is not required.
+
 A new image digest or `server.yaml` change creates new revisions of both services; Cloud Run
-shifts traffic once the revision is ready. Re-read the release notes for new required variables
-or Firestore indexes; index changes are applied before the services roll.
+shifts traffic once the revision is ready. Read the release notes for new required variables.
 
 ## Teardown
 
@@ -458,6 +498,11 @@ terraform destroy -var firestore_deletion_policy=DELETE
 
 ## Open points
 
+- Image source: direct GHCR pulls depend on the package staying public and on GHCR availability.
+  An optional Artifact Registry remote repository (upstream `https://ghcr.io`) would cache it in
+  the project; not added until decided.
+- Open in Cloud Shell clones `main`, which is never pinned, so it needs `-var image=…`. Pointing it
+  at a release needs the pinned module in git (a release branch) or a different flow.
 - The image must implement [Server changes required](#server-changes-required).
 - The in-app invoker-token check (`internal_auth = "oidc"`) is implemented but off; it needs a live test of `Authorization` forwarding before it is enabled.
 - Whether Cloud Tasks' service agent exists immediately after enabling the API depends on
@@ -473,6 +518,7 @@ terraform destroy -var firestore_deletion_policy=DELETE
 
 ## Sources
 
+- Cloud Run supported registries (GHCR public images direct, private via Artifact Registry remote repository): https://cloud.google.com/run/docs/deploying
 - Cloud Run invoker IAM per service, disabling the invoker check: https://cloud.google.com/run/docs/securing/managing-access
 - Cloud Run service-to-service auth, `X-Serverless-Authorization` signature removal, ID token audience: https://cloud.google.com/run/docs/authenticating/service-to-service
 - Cloud Run ingress `internal` sources (Cloud Scheduler, Cloud Tasks, same project, default URL): https://cloud.google.com/run/docs/securing/ingress
