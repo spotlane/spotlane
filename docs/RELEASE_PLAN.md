@@ -13,7 +13,7 @@ live in [`RELEASING.md`](../RELEASING.md); this document is the operational plan
 | Release workflow (`.github/workflows/release-please.yml`) | Fails at the App token step: the release GitHub App and its secrets do not exist yet. |
 | Server release workflow (`spotlane-server/.github/workflows/release.yml`) | Ready; dispatched by the public workflow. Needs the same App secrets. |
 | GHCR package `ghcr.io/spotlane/spotlane-server` | Does not exist yet. Created private by the first server release. |
-| GCP installer (`deploy/gcp`) | Ready for a release bundle; offline checks in CI; live test written, not yet run. |
+| GCP installer (`deploy/gcp`) | Ready for a release bundle, including locked-down org options; offline checks in CI; live test written, not yet run. |
 | AWS installer (`deploy/aws`) | Not yet reviewed in this pass. |
 | Azure installer (`deploy/azure`) | Not yet reviewed in this pass. |
 
@@ -174,15 +174,41 @@ Install:
    data source needs it before Terraform enables the rest), `terraform init`, `terraform apply`.
 6. Set the CI webhook to `terraform output github_webhook_url` (or GitLab/Buildkite).
 
-Image source: Cloud Run pulls the public GHCR image directly. Google: Cloud Run can "directly use
-container images stored in Artifact Registry, or public images from Docker Hub or GitHub Container
-Registry"; private GHCR images need an Artifact Registry remote repository
-([Deploying container images](https://cloud.google.com/run/docs/deploying)). Google recommends a
-remote repository for availability; see D2. Multi-arch images must include `linux/amd64`
+Image source: Cloud Run pulls the public GHCR image directly by default. Google: Cloud Run can
+"directly use container images stored in Artifact Registry, or public images from Docker Hub or
+GitHub Container Registry"; private GHCR images need an Artifact Registry remote repository
+([Deploying container images](https://cloud.google.com/run/docs/deploying)). D2 is resolved as an
+option: `artifact_registry_mirror = true` creates a remote repository for `https://ghcr.io` in
+`region` and rewrites the pinned reference to
+`REGION-docker.pkg.dev/PROJECT/NAME-ghcr/spotlane/spotlane-server@sha256:<same digest>`, the path
+Artifact Registry documents for ghcr.io
+([pushing and pulling](https://cloud.google.com/artifact-registry/docs/docker/pushing-and-pulling)).
+The release bundle and `pin-release.sh` are unchanged: `image` stays the GHCR digest. Multi-arch
+images must include `linux/amd64`
 ([container contract](https://cloud.google.com/run/docs/container-contract)); ours do.
+
+Locked-down organizations (single-region `gcp.resourceLocations`, no automatic secret replication,
+no service account keys, uniform bucket access, no default network, Shared VPC, OS Login, no
+external IPs, CMEK, API checks in the caller's project): see "Locked-down organizations" in
+`deploy/gcp/README.md` and `terraform.tfvars.locked-down.example`. Options: `runner_subnetworks`
+(existing, possibly Shared VPC host subnets; no network created; the host grants
+`roles/compute.networkUser` per `terraform output shared_vpc_grants`), `runner_external_ip = false`
+(Cloud NAT), `secret_replica_locations`, `artifact_registry_mirror`, `kms_key` (+
+`firestore_kms_key`, `secret_kms_keys`, `kms_grant_iam`), `billing_project`. `compute.requireShieldedVm`
+is not supported until the server change in section 7.
 
 Upgrade: extract the new bundle, carry over `terraform.tfvars` and the backend/state,
 `terraform init && terraform plan && terraform apply` (section 3 for schema releases).
+
+Upgrade note for installs made from `deploy/gcp` before user-managed secret replication became the
+default (no release had shipped it): `replication` is ForceNew in the provider, so the plan
+**replaces every secret**. Versions are deleted; Terraform regenerates the keys (in-flight tokens
+and queued messages invalid), the admin token and session keys (everyone signed out), and writes CI
+secrets only when `ci_secrets_version ≥ 1` with the `TF_VAR_…` values set. CI secrets added with
+`gcloud` must be re-added. Apply with no jobs running, or keep `secret_automatic_replication = true`
+where no location policy forbids it. CMEK (`kms_key`) is for new installs: Firestore and Artifact
+Registry accept a key only at creation. The full table is in `deploy/gcp/README.md` ("Upgrading
+installs created before the locked-down options").
 
 Rollback: apply the previous release's bundle with the same `terraform.tfvars`. Terraform deletes
 indexes and field settings the older bundle does not define; the older server does not need them,
@@ -256,7 +282,7 @@ history and the spend view.
 | # | Decision | Options | Notes |
 |---|---|---|---|
 | D1 | GHCR visibility window on the first release | (a) accept: the server workflow publishes the release while the package is still private; flip it within minutes. (b) add a manual approval (GitHub environment) before `publish` in `release.yml`. (c) push a throwaway image to create the package and make it public before v0.1.0 | Only affects the first release. |
-| D2 | GCP image source | (a) direct GHCR pull (current). (b) optional Artifact Registry remote repository with upstream `https://ghcr.io`, as Google recommends for availability | (b) adds a repository, an API and storage cost; path format through a remote repository needs a live check. |
+| D2 | GCP image source | **Resolved**: direct GHCR pull stays the default; `artifact_registry_mirror = true` adds an Artifact Registry remote repository of `https://ghcr.io` with the digest kept | The remote path is documented by Google; the first live run with the mirror confirms it end to end. |
 | D3 | One-click buttons (Cloud Shell, Deploy to Azure) point at `main`, which is never pinned | (a) keep, documented as "from source, pass an image". (b) point at release assets (Azure can use the asset URL; Cloud Shell needs a git ref). (c) maintain a `release` branch with pinned files | |
 | D4 | SBOM for the multi-arch image | `RELEASING.md` tells users to `cosign verify-attestation --type spdxjson` on both images, but only the `-aws` image gets a cosign attestation; the multi-arch image has BuildKit SBOM attestations. Either attest it with cosign too, or fix the docs | |
 | D5 | Live test cadence and owner | per release (manual gate) vs. scheduled in a private workflow with a sandbox; who holds sandbox credentials | Live tests must never run in public Actions. |
@@ -265,4 +291,13 @@ history and the spend view.
 | D8 | v0.1.0 scope | GCP only as supported at launch, or all three clouds | AWS and Azure installers are not yet verified end to end. |
 | D9 | Azure schema readiness signal | how operators see Cosmos re-index completion (portal metric vs. `az cosmosdb sql container show` index transformation progress) | Decide in the Azure pass. |
 | D10 | Runner images | operators build them from `images/` today; whether releases should publish runner images per cloud | Every install needs them; affects install time. |
+| D12 | Shielded VM runners | The server sets no `ShieldedInstanceConfig` on runner VMs, so `compute.requireShieldedVm` blocks launches. Add `clouds.gcp.shieldedVM` (Secure Boot, vTPM, integrity monitoring) in `spotlane-server` `internal/cloud/gcp/launch.go`, then a module variable | Server change; not done here. |
+| D13 | Cloud Tasks CMEK | Provider 8.12 has no resource for the per-region Cloud Tasks CMEK config; the module grants the Cloud Tasks agent the key role and the README gives the `gcloud tasks cmek-config update` step. Automate later or keep manual | |
+| D14 | Runner network tags | The server sets no network tags, so firewall rules can target only the runner service account. Add a `clouds.gcp.networkTags` server option if landing zones need tag-based rules | Server change. |
 | D11 | CI action pinning | `ci.yml` still uses tags for `actions/checkout`, `actions/setup-go`, `actions/cache`, `hashicorp/setup-packer`; the workflow rule says pin by SHA | Mechanical, separate PR. |
+
+## 7. Server changes needed
+
+- D12 Shielded VM runner option and D14 network tags (both in `internal/cloud/gcp/launch.go` of
+  `spotlane-server`). Nothing else: runner VMs use no SSH keys (OS Login safe), accept a
+  subnetwork without a network (Shared VPC), and the server needs no service account key.
