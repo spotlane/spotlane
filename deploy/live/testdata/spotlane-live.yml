@@ -1,0 +1,16 @@
+name: spotlane-live
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  live:
+    runs-on: spotlane=${{ github.run_id }}/cloud=gcp/cpu=2/ram=4/image=ubuntu24-full-x64
+    timeout-minutes: 15
+    steps:
+      - run: |
+          uname -a
+          nproc
+          free -m
