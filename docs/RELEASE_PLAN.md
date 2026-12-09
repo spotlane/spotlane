@@ -27,7 +27,7 @@ Nothing below can be done from a pull request. All of it is one-time.
    [`RELEASING.md`](../RELEASING.md#github-app)). Generate one private key.
 2. **Install the App** on `spotlane/spotlane` and `spotlane/spotlane-server` only ("Only select
    repositories").
-3. **Add the secrets** `RELEASE_APP_ID` (the App ID) and `RELEASE_APP_PRIVATE_KEY` (the PEM) as
+3. **Add the secrets** `RELEASE_APP_CLIENT_ID` (the Client ID) and `RELEASE_APP_PRIVATE_KEY` (the PEM) as
    Actions secrets in **both** repositories. Delete the local PEM afterwards.
 4. **Allow public packages** in the organization's package settings, so the image can be made
    public in section 2.5. Check before the first release; an organization that forbids public
