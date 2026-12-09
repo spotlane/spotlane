@@ -61,7 +61,7 @@ Both `spotlane/spotlane` and `spotlane/spotlane-server` need:
 
 | Secret | Value |
 |---|---|
-| `RELEASE_APP_ID` | App ID of the release GitHub App |
+| `RELEASE_APP_CLIENT_ID` | Client ID of the release GitHub App |
 | `RELEASE_APP_PRIVATE_KEY` | A private key (PEM) of that app |
 
 Tokens are minted per job with `actions/create-github-app-token`, scoped to `owner: spotlane`
@@ -87,7 +87,7 @@ repositories").
 
 1. Create the GitHub App above and generate a private key.
 2. Install it on `spotlane/spotlane` and `spotlane/spotlane-server`.
-3. Add `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` as Actions secrets in both repositories.
+3. Add `RELEASE_APP_CLIENT_ID` and `RELEASE_APP_PRIVATE_KEY` as Actions secrets in both repositories.
 4. After the first server release pushes `ghcr.io/spotlane/spotlane-server`, open the package
    settings in the organization and change its visibility to **Public** (a package is private
    when first published).
