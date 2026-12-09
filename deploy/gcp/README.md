@@ -211,7 +211,7 @@ launch and `list` permissions cannot be conditioned on names.
   ```hcl
   terraform {
     backend "gcs" {
-      bucket = "acme-ci-tfstate"
+      bucket = "example-ci-tfstate"
       prefix = "spotlane"
     }
   }

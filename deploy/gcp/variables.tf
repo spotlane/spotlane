@@ -21,8 +21,13 @@ variable "name" {
 }
 
 variable "image" {
-  description = "spotlane-server container image, pinned by digest (REGISTRY/PATH@sha256:...)."
+  description = "spotlane-server container image, pinned by digest (REGISTRY/PATH@sha256:...). Release bundles set the default to the released image."
   type        = string
+
+  validation {
+    condition     = can(regex("^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$", var.image))
+    error_message = "image must be pinned by digest, e.g. ghcr.io/spotlane/spotlane-server@sha256:<64 hex>."
+  }
 }
 
 variable "control_plane_url" {

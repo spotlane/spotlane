@@ -1,15 +1,13 @@
-project_id = "acme-ci"
+project_id = "example-ci"
 region     = "us-central1"
-
-image = "REGISTRY/spotlane-server@sha256:DIGEST"
 
 runner_regions = {
   "us-central1" = "10.80.0.0/20"
 }
 
 runner_images = {
-  "ubuntu24-full-x64"   = "projects/acme-ci/global/images/spotlane-ubuntu24-x64"
-  "ubuntu24-full-arm64" = "projects/acme-ci/global/images/spotlane-ubuntu24-arm64"
+  "ubuntu24-full-x64"   = "projects/example-ci/global/images/spotlane-ubuntu24-x64"
+  "ubuntu24-full-arm64" = "projects/example-ci/global/images/spotlane-ubuntu24-arm64"
 }
 
 github = {
@@ -17,9 +15,3 @@ github = {
 }
 
 ci_secrets_version = 1
-
-# oidc = {
-#   issuer          = "https://login.example.com/tenant/v2.0"
-#   client_id       = "spotlane"
-#   allowed_domains = ["example.com"]
-# }

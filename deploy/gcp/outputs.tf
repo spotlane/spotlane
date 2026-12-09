@@ -57,3 +57,23 @@ output "server_config" {
   description = "The rendered server.yaml (contains no secrets)."
   value       = yamlencode(local.server_config)
 }
+
+output "image" {
+  description = "spotlane-server image both Cloud Run services run."
+  value       = var.image
+}
+
+output "services" {
+  description = "Cloud Run service names, keyed public and internal."
+  value       = { for k, s in google_cloud_run_v2_service.this : k => s.name }
+}
+
+output "bucket" {
+  description = "Cloud Storage bucket for blobs."
+  value       = google_storage_bucket.blobs.name
+}
+
+output "firestore_database" {
+  description = "Firestore database ID."
+  value       = google_firestore_database.this.name
+}
