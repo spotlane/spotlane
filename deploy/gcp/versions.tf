@@ -18,11 +18,15 @@ terraform {
 }
 
 provider "google" {
-  project = var.project_id
-  region  = var.region
+  project               = var.project_id
+  region                = var.region
+  user_project_override = var.billing_project != null
+  billing_project       = var.billing_project
 }
 
 provider "google-beta" {
-  project = var.project_id
-  region  = var.region
+  project               = var.project_id
+  region                = var.region
+  user_project_override = var.billing_project != null
+  billing_project       = var.billing_project
 }

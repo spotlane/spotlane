@@ -39,6 +39,11 @@ fi
 echo "== terraform test (main, unpinned)"
 terraform -chdir="$module" test
 
+for example in terraform.tfvars.example terraform.tfvars.locked-down.example; do
+  echo "== terraform test ($example)"
+  terraform -chdir="$module" test -test-directory=tests/examples -var-file="$example"
+done
+
 echo "== release bundle"
 fake_root="$work/root"
 mkdir -p "$fake_root/deploy"

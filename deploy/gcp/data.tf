@@ -6,7 +6,14 @@ resource "google_firestore_database" "this" {
   delete_protection_state = var.deletion_protection ? "DELETE_PROTECTION_ENABLED" : "DELETE_PROTECTION_DISABLED"
   deletion_policy         = var.firestore_deletion_policy
 
-  depends_on = [google_project_service.apis]
+  dynamic "cmek_config" {
+    for_each = local.firestore_kms_key == null ? [] : [local.firestore_kms_key]
+    content {
+      kms_key_name = cmek_config.value
+    }
+  }
+
+  depends_on = [google_project_service.apis, google_kms_crypto_key_iam_member.cmek]
 }
 
 resource "google_firestore_index" "jobs_org_state_queued" {
@@ -255,6 +262,13 @@ resource "google_storage_bucket" "blobs" {
     retention_duration_seconds = 0
   }
 
+  dynamic "encryption" {
+    for_each = local.cmek ? [var.kms_key] : []
+    content {
+      default_kms_key_name = encryption.value
+    }
+  }
+
   lifecycle_rule {
     condition {
       age            = var.telemetry_retention_days
@@ -275,5 +289,5 @@ resource "google_storage_bucket" "blobs" {
     }
   }
 
-  depends_on = [google_project_service.apis]
+  depends_on = [google_project_service.apis, google_kms_crypto_key_iam_member.cmek]
 }

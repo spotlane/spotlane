@@ -33,6 +33,7 @@ resource "google_cloud_run_v2_service" "this" {
 
   template {
     service_account                  = google_service_account.controller.email
+    encryption_key                   = var.kms_key
     timeout                          = each.value.timeout
     max_instance_request_concurrency = 40
 
@@ -42,7 +43,7 @@ resource "google_cloud_run_v2_service" "this" {
     }
 
     containers {
-      image = var.image
+      image = local.server_image
 
       resources {
         cpu_idle          = true
@@ -138,5 +139,7 @@ resource "google_cloud_run_v2_service" "this" {
     google_firestore_field.ephemeral_ttl,
     google_firestore_field.spend_ttl,
     google_firestore_field.spend_repo_exemption,
+    google_artifact_registry_repository_iam_member.run_agent_reader,
+    google_kms_crypto_key_iam_member.cmek,
   ]
 }

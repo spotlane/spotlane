@@ -42,6 +42,7 @@ type gcpEnv struct {
 	repo          string
 	workflow      string
 	ref           string
+	extraVars     map[string]any
 	keep          bool
 }
 
@@ -77,6 +78,11 @@ func loadGCPEnv(t *testing.T) gcpEnv {
 		workflow:      optional("SPOTLANE_LIVE_GITHUB_WORKFLOW", "spotlane-live.yml"),
 		ref:           optional("SPOTLANE_LIVE_GITHUB_REF", "main"),
 		keep:          os.Getenv("SPOTLANE_LIVE_KEEP") == "1",
+	}
+	if raw := os.Getenv("SPOTLANE_LIVE_GCP_TFVARS_JSON"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &e.extraVars); err != nil {
+			t.Fatalf("SPOTLANE_LIVE_GCP_TFVARS_JSON: %v", err)
+		}
 	}
 	appID := required(t, &missing, "SPOTLANE_LIVE_GITHUB_APP_ID")
 	keyFile := required(t, &missing, "SPOTLANE_LIVE_GITHUB_PRIVATE_KEY_FILE")
@@ -190,12 +196,13 @@ func TestGCPEndToEnd(t *testing.T) {
 	r.must(ctx, "gcloud", "services", "enable", "cloudresourcemanager.googleapis.com", "--project="+e.project)
 	tf.must(ctx, "terraform", "init", "-input=false", "-lockfile=readonly")
 
+	runnerSA := name + "-runner@" + e.project + ".iam.gserviceaccount.com"
 	t.Cleanup(func() {
 		if e.keep {
 			t.Logf("SPOTLANE_LIVE_KEEP=1: leaving %s installed in %s (module %s)", name, e.project, module)
 			return
 		}
-		teardown(t, r, tf, e, name)
+		teardown(t, r, tf, e, name, runnerSA)
 	})
 	tf.must(ctx, "terraform", "apply", "-input=false", "-auto-approve")
 
@@ -364,6 +371,9 @@ func writeTFVars(t *testing.T, module string, e gcpEnv, name string) {
 	if e.image != "" {
 		vars["image"] = e.image
 	}
+	for k, v := range e.extraVars {
+		vars[k] = v
+	}
 	b, err := json.MarshalIndent(vars, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -433,12 +443,12 @@ func checkFirestore(ctx context.Context, t *testing.T, r runner, e gcpEnv, db st
 	}
 }
 
-func teardown(t *testing.T, r runner, tf runner, e gcpEnv, name string) {
+func teardown(t *testing.T, r runner, tf runner, e gcpEnv, name, runnerSA string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 	out, err := r.run(ctx, "gcloud", "compute", "instances", "list", "--project="+e.project,
-		"--filter=labels.spotlane-managed=true AND networkInterfaces.network~/"+name+"-runners$", "--format=value(name,zone.basename())")
+		"--filter=labels.spotlane-managed=true AND serviceAccounts.email="+runnerSA, "--format=value(name,zone.basename())")
 	if err != nil {
 		t.Errorf("list runner VMs: %v", err)
 	}

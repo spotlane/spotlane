@@ -453,7 +453,7 @@ func TestBundleInstallers(t *testing.T) {
 	}
 
 	gcp := readTarGz(t, filepath.Join(out1, "spotlane-gcp-v0.1.0.tar.gz"))
-	for _, want := range []string{"variables.tf", "main.tf", ".terraform.lock.hcl", "terraform.tfvars.example", "tests/pinned/release.tftest.hcl", "tests/mocks/google/google.tfmock.hcl"} {
+	for _, want := range []string{"variables.tf", "main.tf", ".terraform.lock.hcl", "terraform.tfvars.example", "terraform.tfvars.locked-down.example", "tests/pinned/release.tftest.hcl", "tests/mocks/google/google.tfmock.hcl"} {
 		if _, ok := gcp["spotlane-gcp-v0.1.0/"+want]; !ok {
 			t.Errorf("gcp bundle lacks %s", want)
 		}

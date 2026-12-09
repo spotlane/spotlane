@@ -31,3 +31,16 @@ run "pinned_image_default" {
     error_message = "both Cloud Run services must run the pinned image"
   }
 }
+
+run "pinned_image_through_mirror" {
+  command = plan
+
+  variables {
+    artifact_registry_mirror = true
+  }
+
+  assert {
+    condition     = output.server_image == "${var.region}-docker.pkg.dev/${var.project_id}/spotlane-ghcr/${trimprefix(var.image, "ghcr.io/")}" && endswith(output.server_image, regex("@sha256:[0-9a-f]{64}$", var.image))
+    error_message = "the mirror path must keep the pinned digest"
+  }
+}

@@ -77,3 +77,17 @@ output "firestore_database" {
   description = "Firestore database ID."
   value       = google_firestore_database.this.name
 }
+
+output "server_image" {
+  description = "Image reference Cloud Run pulls: image itself, or its Artifact Registry remote repository path with the same digest."
+  value       = local.server_image
+}
+
+output "shared_vpc_grants" {
+  description = "Grants the Shared VPC host project admin must make when runner_subnetworks is set: roles/compute.networkUser on each subnetwork for the controller, which creates the runner VMs."
+  value = [for r, s in local.runner_subnetworks : {
+    subnetwork = s
+    role       = "roles/compute.networkUser"
+    member     = google_service_account.controller.member
+  } if local.shared_vpc]
+}

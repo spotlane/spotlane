@@ -1,0 +1,25 @@
+project_id      = "example-project"
+region          = "europe-west3"
+billing_project = "example-project"
+
+runner_external_ip = false
+
+runner_subnetworks = {
+  "europe-west3" = "projects/host-project/regions/europe-west3/subnetworks/ci-runners"
+}
+
+runner_images = {
+  "ubuntu24-full-x64" = "projects/example-project/global/images/spotlane-ubuntu24-x64"
+}
+
+secret_replica_locations = ["europe-west3"]
+
+artifact_registry_mirror = true
+
+kms_key = "projects/kms-project/locations/europe-west3/keyRings/ci/cryptoKeys/spotlane"
+
+github = {
+  app_id = 123456
+}
+
+ci_secrets_version = 1

@@ -11,3 +11,10 @@ mock_resource "google_service_account" {
     name   = "projects/example-ci/serviceAccounts/sa@example-ci.iam.gserviceaccount.com"
   }
 }
+
+mock_data "google_storage_project_service_account" {
+  defaults = {
+    email_address = "service-123456789012@gs-project-accounts.iam.gserviceaccount.com"
+    member        = "serviceAccount:service-123456789012@gs-project-accounts.iam.gserviceaccount.com"
+  }
+}

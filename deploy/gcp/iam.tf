@@ -26,21 +26,23 @@ resource "google_project_iam_custom_role" "compute" {
   role_id     = "${replace(var.name, "-", "_")}_compute"
   title       = "Spotlane runner VM lifecycle"
   description = "Create, list and delete runner VMs; list machine types; poll zone operations."
-  permissions = [
-    "compute.disks.create",
-    "compute.images.useReadOnly",
-    "compute.instances.create",
-    "compute.instances.delete",
-    "compute.instances.get",
-    "compute.instances.list",
-    "compute.instances.setLabels",
-    "compute.instances.setMetadata",
-    "compute.instances.setServiceAccount",
-    "compute.machineTypes.list",
-    "compute.subnetworks.use",
-    "compute.subnetworks.useExternalIp",
-    "compute.zoneOperations.get",
-  ]
+  permissions = sort(concat(
+    [
+      "compute.disks.create",
+      "compute.images.useReadOnly",
+      "compute.instances.create",
+      "compute.instances.delete",
+      "compute.instances.get",
+      "compute.instances.list",
+      "compute.instances.setLabels",
+      "compute.instances.setMetadata",
+      "compute.instances.setServiceAccount",
+      "compute.machineTypes.list",
+      "compute.zoneOperations.get",
+    ],
+    local.shared_vpc ? [] : ["compute.subnetworks.use"],
+    local.shared_vpc || !var.runner_external_ip ? [] : ["compute.subnetworks.useExternalIp"],
+  ))
 
   depends_on = [google_project_service.apis]
 }

@@ -1,4 +1,4 @@
-project_id = "example-ci"
+project_id = "example-project"
 region     = "us-central1"
 
 runner_regions = {
@@ -6,8 +6,8 @@ runner_regions = {
 }
 
 runner_images = {
-  "ubuntu24-full-x64"   = "projects/example-ci/global/images/spotlane-ubuntu24-x64"
-  "ubuntu24-full-arm64" = "projects/example-ci/global/images/spotlane-ubuntu24-arm64"
+  "ubuntu24-full-x64"   = "projects/example-project/global/images/spotlane-ubuntu24-x64"
+  "ubuntu24-full-arm64" = "projects/example-project/global/images/spotlane-ubuntu24-arm64"
 }
 
 github = {
@@ -15,3 +15,15 @@ github = {
 }
 
 ci_secrets_version = 1
+
+runner_external_ip = true
+
+runner_subnetworks = {}
+
+secret_replica_locations = ["us-central1"]
+
+artifact_registry_mirror = false
+
+kms_key = null
+
+billing_project = null

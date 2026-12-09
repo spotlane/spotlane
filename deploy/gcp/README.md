@@ -24,13 +24,31 @@ control plane, not by Terraform.
 | Secret Manager | `spotlane-auth_2Foidc-client-secret` | only for a confidential OIDC client |
 | Secret Manager | `spotlane-github_2Fprivate-key`, … | CI credentials, see [CI secrets](#ci-secrets) |
 | Secret Manager | `spotlane-server-config` | the rendered `server.yaml`, mounted read-only at `/etc/spotlane/server.yaml` |
-| VPC network + one subnet per runner region | `spotlane-runners` | no firewall rules, so only the implied deny-ingress / allow-egress rules apply |
+| (all secrets) | | user-managed replication in `region` (or `secret_replica_locations`); see [Locked-down organizations](#locked-down-organizations) |
+| VPC network + one subnet per runner region | `spotlane-runners` | no firewall rules, so only the implied deny-ingress / allow-egress rules apply. Not created when `runner_subnetworks` is set |
+| Artifact Registry remote repository | `spotlane-ghcr` | only with `artifact_registry_mirror`: proxies `https://ghcr.io` in `region` |
+| KMS key grants | — | only with `kms_key` (and `kms_grant_iam`): `roles/cloudkms.cryptoKeyEncrypterDecrypter` for each service agent |
 | Service accounts | `spotlane-controller`, `spotlane-scheduler`, `spotlane-runner` | see [IAM](#iam) |
 | Custom role | `spotlane_compute` | VM lifecycle permissions only |
 
-APIs enabled: `cloudbilling`, `cloudresourcemanager`, `cloudscheduler`, `cloudtasks`, `compute`,
-`firestore`, `iam`, `iamcredentials`, `run`, `secretmanager`, `storage` (`*.googleapis.com`).
-They are left enabled on destroy.
+APIs are left enabled on destroy. Each is enabled in `project_id`; the "caller project" column
+lists the APIs that must also be enabled in the project Google checks for the caller's own
+requests (the project that owns the Terraform service account, or `billing_project`), because
+Google rejects a call with `SERVICE_DISABLED` when the API is off there.
+
+| API (`*.googleapis.com`) | Enabled by the module | Used by | Caller project too |
+|---|---|---|---|
+| `serviceusage` | yes | Terraform (`google_project_service`, service identities) | yes: enable it by hand there, nothing can enable it through itself |
+| `cloudresourcemanager` | yes | Terraform (`data.google_project`, project IAM) | yes, and in `project_id` before the first plan |
+| `iam` | yes | Terraform (service accounts, custom role, IAM) | yes |
+| `iamcredentials` | yes | server (`signBlob` for V4 signed URLs, no key) | no |
+| `run`, `cloudtasks`, `cloudscheduler`, `firestore`, `secretmanager`, `storage`, `compute` | yes | Terraform and the server | yes for Terraform's calls |
+| `cloudbilling` | yes | server (Cloud Billing Catalog prices) | no |
+| `artifactregistry` | with `artifact_registry_mirror` | Terraform, Cloud Run image pull | yes |
+| `cloudkms` | with `kms_key` | Terraform (key IAM); services encrypt with the key | yes, and in the key's project |
+
+The server runs as the attached `spotlane-controller` account, whose own project is `project_id`,
+so its calls are checked there.
 
 Both Cloud Run services run the same image and the same `server.yaml`. Their URLs are the
 deterministic `https://SERVICE-PROJECT_NUMBER.REGION.run.app` form, which is known before the
@@ -98,9 +116,23 @@ can "directly use container images stored in Artifact Registry, or public images
 or GitHub Container Registry"; private GHCR images need an Artifact Registry remote repository
 ([Deploying container images](https://cloud.google.com/run/docs/deploying)). The release image is
 public, so no repository is created. Google recommends a remote repository for higher
-availability; it is not used yet (see [Open points](#open-points)). The multi-arch image includes
+availability: `artifact_registry_mirror` below. The multi-arch image includes
 `linux/amd64`, which Cloud Run requires
 ([container contract](https://cloud.google.com/run/docs/container-contract)).
+
+With `artifact_registry_mirror = true` the module creates a remote repository `NAME-ghcr` in
+`region` with upstream `https://ghcr.io` and runs the image through it, keeping the digest:
+`ghcr.io/spotlane/spotlane-server@sha256:D` becomes
+`REGION-docker.pkg.dev/PROJECT/NAME-ghcr/spotlane/spotlane-server@sha256:D`
+(`terraform output server_image`). Artifact Registry documents ghcr.io pulls through a remote
+repository as `LOCATION-docker.pkg.dev/PROJECT-ID/REPOSITORY/OWNER/IMAGE@IMAGE-DIGEST`
+([pushing and pulling](https://cloud.google.com/artifact-registry/docs/docker/pushing-and-pulling),
+[remote repositories](https://cloud.google.com/artifact-registry/docs/repositories/remote-repo)).
+The first pull caches the image in the project; later revisions and cold starts no longer depend
+on GHCR. The Cloud Run service agent gets `roles/artifactregistry.reader` on the repository
+([Cloud Run and Artifact Registry](https://cloud.google.com/artifact-registry/docs/integrate-cloud-run)).
+The release bundle is unchanged: `image` stays the pinned GHCR reference and the rewrite happens
+in the module.
 
 ## Variables
 
@@ -116,9 +148,18 @@ availability; it is not used yet (see [Open points](#open-points)). The multi-ar
 | `oidc_client_secret` | `null` | Ephemeral, write-only; pass via `TF_VAR_oidc_client_secret` |
 | `auth_keys_version` | `1` | Increment to regenerate the admin token and the session keys (signs everyone out) |
 | `firestore_database` | `(default)` | Free quota applies to one database per project |
-| `firestore_location` | `region` | e.g. `nam5` for multi-region (higher price) |
-| `runner_regions` | `{us-central1 = "10.80.0.0/20"}` | Regions runners may use, with one subnet range each |
-| `runner_external_ip` | `true` | Ephemeral external IPv4 per runner instead of Cloud NAT (see [Networking](#networking-and-cost)) |
+| `firestore_location` | `region` | e.g. `nam5` for multi-region (higher price; not allowed where `gcp.resourceLocations` is limited to regions) |
+| `runner_regions` | `{us-central1 = "10.80.0.0/20"}` | Regions runners may use, with one subnet range each. Ignored with `runner_subnetworks` |
+| `runner_subnetworks` | `{}` | Existing subnetworks, `region => projects/HOST/regions/REGION/subnetworks/NAME` (or the https self-link). Creates no network; see [Shared VPC](#shared-vpc-and-existing-subnetworks) |
+| `runner_external_ip` | `true` | Ephemeral external IPv4 per runner. `false`: no external IP, egress through Cloud NAT you provide (see [Networking](#networking-and-cost)) |
+| `secret_replica_locations` | `[region]` | Secret Manager user-managed replica locations |
+| `secret_automatic_replication` | `false` | Keep automatic replication (only to avoid replacing secrets on installs from before this option; see [Upgrade](#upgrade)) |
+| `artifact_registry_mirror` | `false` | Pull the image through an Artifact Registry remote repository of ghcr.io |
+| `kms_key` | `null` | CMEK key in `region` for Firestore, the bucket, secret replicas in `region`, Artifact Registry and Cloud Run; see [CMEK](#cmek) |
+| `firestore_kms_key` | `kms_key` | CMEK key for Firestore when `firestore_location` is not `region` |
+| `secret_kms_keys` | `{}` | CMEK key per extra secret replica location |
+| `kms_grant_iam` | `true` | Grant the service agents the key role; `false` when the key owners grant it |
+| `billing_project` | `null` | Quota and billing project for Terraform's API calls (`user_project_override`) |
 | `runner_images` | — | Image name used in job labels → Compute Engine image |
 | `runner_disk_type` | provider default | e.g. `pd-balanced` |
 | `runner_families` | all | Restrict machine families |
@@ -134,6 +175,76 @@ availability; it is not used yet (see [Open points](#open-points)). The multi-ar
 | `deletion_protection` | `false` | Protect Cloud Run services and Firestore; also disables bucket `force_destroy` |
 | `firestore_deletion_policy` | `ABANDON` | `DELETE` lets `terraform destroy` delete the database |
 | `internal_auth` | `off` | `oidc` makes the app also verify the Google-signed invoker token on `/internal/v1/*` on top of Cloud Run IAM and HMAC. Do not enable until the live check in [Open points](#open-points) has passed |
+
+## Locked-down organizations
+
+Options for folders and organizations that enforce common organization policies. Every default
+already satisfies the ones marked "default".
+
+| Policy | How the module complies |
+|---|---|
+| `gcp.resourceLocations` limited to regions | default: Cloud Run, Firestore, bucket, Cloud Tasks, Cloud Scheduler, secret replicas, the Artifact Registry repository and the subnets are all in `region` (runner subnets in the runner regions you choose). Keep `firestore_location` unset; `nam5`/`eur3` are multi-regions. A test fails if any resource gets a location other than `region` or a value derived from it |
+| Automatic Secret Manager replication denied | default: user-managed replication in `region` (`secret_replica_locations` to add replicas) |
+| `iam.disableServiceAccountKeyCreation` | default: no service account key is created or read. Cloud Run runs as the attached `spotlane-controller`; signed URLs use `signBlob` through the IAM Credentials API; runner VMs prove identity with metadata-server tokens of the attached `spotlane-runner`. Run Terraform with workload identity federation or an attached service account |
+| `storage.uniformBucketLevelAccess` | default: `uniform_bucket_level_access = true`, no ACLs |
+| `compute.skipDefaultNetworkCreation` | default: the module never uses the `default` network; it creates `NAME-runners` or uses `runner_subnetworks` |
+| Shared VPC | `runner_subnetworks`; see below |
+| `compute.vmExternalIpAccess` | `runner_external_ip = false` and Cloud NAT on the runner subnets |
+| `compute.requireOsLogin` | default: runner VMs are configured only through the `startup-script` and `spotlane-tags` metadata keys and never use SSH keys; `enable-oslogin=TRUE` changes nothing for them. Image builds: `gcp_use_os_login` in `images/` |
+| `compute.trustedImageProjects` | allow the project that holds `runner_images` (and `ubuntu-os-cloud` for image builds). If the images live in another project, grant `spotlane-controller` `roles/compute.imageUser` there |
+| `compute.requireShieldedVm` | **not supported yet**: the server does not set Secure Boot on runner VMs (see [Open points](#open-points)) |
+| CMEK required (`gcp.restrictNonCmekServices`) | `kms_key`; Cloud Tasks and Cloud Scheduler need extra steps, see [CMEK](#cmek) |
+| APIs checked in the caller's project | see the API table above; `billing_project` sends an explicit quota project |
+
+### Shared VPC and existing subnetworks
+
+With `runner_subnetworks` the module creates no network or subnet and writes only `subnetworks`
+(no `network`) to `server.yaml`; Compute Engine takes the network from the subnetwork. The regions
+runners may use are the map's keys. The custom role then omits `compute.subnetworks.use` and
+`compute.subnetworks.useExternalIp`: those are checked on the subnetwork in the host project.
+
+The host project admin grants, per subnetwork (`terraform output shared_vpc_grants`):
+
+| Principal | Role | On | Why |
+|---|---|---|---|
+| `spotlane-controller@PROJECT.iam.gserviceaccount.com` | `roles/compute.networkUser` | each runner subnetwork | it calls `instances.insert` with that subnetwork; the role holds `compute.subnetworks.use` and `compute.subnetworks.useExternalIp` ([Compute Engine IAM roles](https://cloud.google.com/compute/docs/access/iam), [Shared VPC](https://cloud.google.com/vpc/docs/shared-vpc)) |
+
+No other grant is needed: runner VMs are single instances (no managed instance group, so the
+Google APIs service agent is not involved), and Cloud Run does not attach to the VPC (no Direct
+VPC egress or connector, so the Cloud Run service agent needs no `networkUser`). If you add Direct
+VPC egress yourself, grant `roles/compute.networkUser` on that subnet to
+`service-PROJECT_NUMBER@serverless-robot-prod.iam.gserviceaccount.com`
+([Direct VPC egress with Shared VPC](https://cloud.google.com/run/docs/configuring/shared-vpc-direct-vpc)).
+
+Firewall and routing on the host network:
+
+| Traffic | Needed | Notes |
+|---|---|---|
+| Egress from runners to the internet (CI provider, package registries, `*.run.app`, `storage.googleapis.com`) | yes | Cloud NAT on the subnet when `runner_external_ip = false`; external IPs need `compute.vmExternalIpAccess` to allow them |
+| Private Google Access on the subnet | recommended | Google API traffic (signed-URL blob transfers to Cloud Storage) skips Cloud NAT and its per-GiB charge |
+| Ingress to runners | no | the agent only dials out. Runner VMs carry no network tags; target rules at the `spotlane-runner` service account |
+| IAP SSH (`35.235.240.0/20` to `tcp:22`, target service account `spotlane-runner`) | optional | debugging only; with OS Login, users need `roles/compute.osLogin` and `roles/iap.tunnelResourceAccessor` |
+
+`compute.subnetworks.useExternalIp` is needed only when runner VMs get external IPs: Compute Engine
+checks it for access configs. With the module's own subnets and `runner_external_ip = false` the
+custom role omits it.
+
+### CMEK
+
+`kms_key` must be a key in `region`; the module never creates keys. Support per service:
+
+| Service | Argument | Service agent granted `cryptoKeyEncrypterDecrypter` | Notes |
+|---|---|---|---|
+| Firestore | `cmek_config.kms_key_name` | `service-N@gcp-sa-firestore` | key in the database location (`firestore_kms_key` otherwise). Only at creation: "You can't enable CMEK on existing databases" ([Firestore CMEK](https://cloud.google.com/firestore/native/docs/cmek)) |
+| Cloud Storage | `encryption.default_kms_key_name` | `service-N@gs-project-accounts` | key in the bucket location ([Storage CMEK](https://cloud.google.com/storage/docs/encryption/customer-managed-keys)) |
+| Secret Manager | `customer_managed_encryption` per user-managed replica | `service-N@gcp-sa-secretmanager` | one key per replica location (`secret_kms_keys`); applies to new versions ([Secret Manager CMEK](https://cloud.google.com/secret-manager/docs/cmek)) |
+| Artifact Registry | `kms_key_name` | `service-N@gcp-sa-artifactregistry` | only at creation ([Artifact Registry CMEK](https://cloud.google.com/artifact-registry/docs/cmek)) |
+| Cloud Run | `template.encryption_key` | `service-N@serverless-robot-prod` | regional key ([Cloud Run CMEK](https://cloud.google.com/run/docs/securing/using-cmek)) |
+| Cloud Tasks | per-region CMEK config, no Terraform resource in provider 8.12 | `service-N@gcp-sa-cloudtasks` (granted) | run `gcloud tasks cmek-config update --location=REGION --kms-key-name=KEY --project=PROJECT` once ([Cloud Tasks CMEK](https://cloud.google.com/tasks/docs/use-cmek)); tasks created before it are not protected |
+| Cloud Scheduler | — | — | no CMEK setting in the provider; exempt it from `gcp.restrictNonCmekServices` or confirm with Google |
+
+With `kms_grant_iam = false` the module only references the key; grant the roles above in the key
+project first. Enabling `cloudkms` in the key project is the key owner's job.
 
 ## Firestore indexes
 
@@ -185,7 +296,10 @@ repository key of every bucket.
 
 | Principal | Role | Scope | Why |
 |---|---|---|---|
-| `spotlane-controller` | custom `spotlane_compute`: `compute.instances.{create,delete,get,list,setLabels,setMetadata,setServiceAccount}`, `compute.disks.create`, `compute.images.useReadOnly`, `compute.machineTypes.list`, `compute.subnetworks.{use,useExternalIp}`, `compute.zoneOperations.get` | project | `instances.insert/delete/aggregatedList`, `machineTypes.aggregatedList`, waiting on the insert operation |
+| `spotlane-controller` | custom `spotlane_compute`: `compute.instances.{create,delete,get,list,setLabels,setMetadata,setServiceAccount}`, `compute.disks.create`, `compute.images.useReadOnly`, `compute.machineTypes.list`, `compute.zoneOperations.get`, plus `compute.subnetworks.use` (own subnets only) and `compute.subnetworks.useExternalIp` (own subnets with `runner_external_ip`) | project | `instances.insert/delete/aggregatedList`, `machineTypes.aggregatedList`, waiting on the insert operation |
+| `spotlane-controller` | `roles/compute.networkUser` (granted by the host admin) | each `runner_subnetworks` subnetwork | Shared VPC launches |
+| Cloud Run service agent | `roles/artifactregistry.reader` | the `NAME-ghcr` repository | image pulls with `artifact_registry_mirror` |
+| Firestore, Storage, Secret Manager, Artifact Registry, Cloud Run, Cloud Tasks service agents | `roles/cloudkms.cryptoKeyEncrypterDecrypter` | `kms_key` (and `firestore_kms_key`, `secret_kms_keys`) | CMEK, with `kms_grant_iam` |
 | `spotlane-controller` | `roles/datastore.user` | project, conditioned on `resource.name == projects/P/databases/D` | Firestore store |
 | `spotlane-controller` | `roles/cloudtasks.enqueuer` | queue | `tasks.create` |
 | `spotlane-controller` | `roles/iam.serviceAccountUser` | itself | `actAs` for the task OIDC identity |
@@ -480,6 +594,21 @@ server does not need, applying an older bundle first is not required.
 A new image digest or `server.yaml` change creates new revisions of both services; Cloud Run
 shifts traffic once the revision is ready. Read the release notes for new required variables.
 
+### Upgrading installs created before the locked-down options
+
+Installs made from `deploy/gcp` before user-managed replication became the default (no release
+had shipped yet) see these changes in `terraform plan`:
+
+| Change | Plan shows | Impact | To avoid it |
+|---|---|---|---|
+| Secret replication `auto` → `user_managed` | every secret **replaced** (`replication` is ForceNew in the provider; the secret IDs are fixed, so each is destroyed before it is re-created) | all secret versions are deleted. Terraform writes new `token-key` and `internal-key` (outstanding one-job tokens and queued messages become invalid), a new admin token and new session keys (everyone is signed out), and the CI secrets only if `ci_secrets_version ≥ 1` and the `TF_VAR_…` values are set in that run; CI secrets you added with `gcloud` are **lost** and the services fail to start until you add them again. Versions the server added (rotated session keys, wizard-written CI secrets) are lost. Do it with no jobs running | set `secret_automatic_replication = true`, unless a location policy forbids automatic replication |
+| `google_compute_network.runners` → `google_compute_network.runners[0]` | moved, no change | none (a `moved` block) | — |
+| custom role permissions (`runner_external_ip = false` or `runner_subnetworks`) | update in place | none | — |
+| `serviceusage.googleapis.com` added | create | none | — |
+| Switching an existing install to `runner_subnetworks` | network and subnets destroyed | fails while VMs still use them; let jobs finish and delete leftover runners first | — |
+| Adding `kms_key` later | Firestore `cmek_config` and the Artifact Registry `kms_key_name` are set only at creation (Firestore would be replaced, which fails with `firestore_deletion_policy = ABANDON` because the database still exists); bucket default key, secret replicas' keys (ForceNew, same impact as the replication row) and Cloud Run change in place or by new revision | do not add `kms_key` to an existing install; install anew with a new `firestore_database` and move the data | — |
+| `artifact_registry_mirror` on or off | repository created or destroyed, new Cloud Run revisions with the rewritten image | none; the repository only caches | — |
+
 ## Teardown
 
 ```bash
@@ -498,9 +627,15 @@ terraform destroy -var firestore_deletion_policy=DELETE
 
 ## Open points
 
-- Image source: direct GHCR pulls depend on the package staying public and on GHCR availability.
-  An optional Artifact Registry remote repository (upstream `https://ghcr.io`) would cache it in
-  the project; not added until decided.
+- `compute.requireShieldedVm`: the server's `buildInstance` (`internal/cloud/gcp/launch.go` in
+  `spotlane-server`) sets no `ShieldedInstanceConfig`, and Compute Engine does not turn on Secure
+  Boot by default, so runner launches fail under that policy. Needs a server option
+  (`clouds.gcp.shieldedVM` → Secure Boot, vTPM, integrity monitoring) and a matching module
+  variable.
+- Runner VMs carry no network tags (the server sets none), so firewall rules can only target the
+  runner service account.
+- Cloud Tasks CMEK is a manual `gcloud` step until the provider has a resource for it.
+
 - Open in Cloud Shell clones `main`, which is never pinned, so it needs `-var image=…`. Pointing it
   at a release needs the pinned module in git (a release branch) or a different flow.
 - The image must implement [Server changes required](#server-changes-required).

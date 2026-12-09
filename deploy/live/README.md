@@ -24,14 +24,20 @@ run them. Run them only with credentials for a dedicated sandbox, never with you
    workflow job `success` with a runner name (the JIT runner registered and ran it).
 7. Checks `GET /api/v1/jobs/{org}/github/{id}/history` lists the run as `succeeded` and
    `GET /api/v1/orgs/{org}/spend` shows a non-zero 24 h total for `gcp` and the repository.
-8. Deletes leftover runner VMs on the run's network and runs `terraform destroy`, also when a step
+8. Deletes leftover runner VMs attached to the run's runner service account and runs `terraform destroy`, also when a step
    fails. `SPOTLANE_LIVE_KEEP=1` skips teardown for debugging; destroy by hand afterwards.
 
 ### Sandbox prerequisites (owner)
 
 - A GCP project with billing, used for nothing else. A service account with `roles/owner` on it
-  (or the roles in `deploy/gcp/README.md`), and its key file or a workload identity federation
-  credential file.
+  (or the roles in `deploy/gcp/README.md`), reached through a workload identity federation
+  credential file (`gcloud iam workload-identity-pools create-cred-config`). A service account key
+  file also works where `iam.disableServiceAccountKeyCreation` is not enforced.
+- For a Shared VPC run: the host project's subnets, and `roles/compute.networkUser` on them for
+  `spl-xxxxxx-controller` (the name is random per run, so grant it on the host project to a group
+  or do it while the test waits; `terraform output shared_vpc_grants` lists the grants). For a
+  CMEK run: a key in the region, and either `roles/cloudkms.admin` on it for the test identity or
+  `kms_grant_iam = false` with the grants made beforehand.
 - A runner image in that project built from `images/` (`ubuntu24-full-x64`).
 - A GitHub App used only for this test (manifest in `deploy/github-app`), its private key and a
   webhook secret. The test overwrites the App's webhook URL and secret on every run.
@@ -58,6 +64,7 @@ run them. Run them only with credentials for a dedicated sandbox, never with you
 | `SPOTLANE_LIVE_GITHUB_REPO` | yes | `owner/name` of the sandbox repository |
 | `SPOTLANE_LIVE_GITHUB_WORKFLOW` | no | Default `spotlane-live.yml` |
 | `SPOTLANE_LIVE_GITHUB_REF` | no | Default `main` |
+| `SPOTLANE_LIVE_GCP_TFVARS_JSON` | no | JSON object of extra module variables, merged last, to test locked-down modes, e.g. `{"runner_subnetworks":{"europe-west3":"projects/host-project/regions/europe-west3/subnetworks/ci-runners"},"runner_external_ip":false,"artifact_registry_mirror":true,"kms_key":"projects/kms-project/locations/europe-west3/keyRings/ci/cryptoKeys/spotlane"}` |
 | `SPOTLANE_LIVE_KEEP` | no | `1` keeps the install |
 
 The test removes every `GOOGLE_*`, `CLOUDSDK_*`, `GH_*`, `GITHUB_*`, `TF_VAR_*`, `AWS_*`, `AZURE_*`

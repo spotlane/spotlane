@@ -3,19 +3,41 @@ data "google_project" "this" {
 }
 
 locals {
-  apis = toset([
-    "cloudbilling.googleapis.com",
-    "cloudresourcemanager.googleapis.com",
-    "cloudscheduler.googleapis.com",
-    "cloudtasks.googleapis.com",
-    "compute.googleapis.com",
-    "firestore.googleapis.com",
-    "iam.googleapis.com",
-    "iamcredentials.googleapis.com",
-    "run.googleapis.com",
-    "secretmanager.googleapis.com",
-    "storage.googleapis.com",
-  ])
+  apis = toset(concat(
+    [
+      "cloudbilling.googleapis.com",
+      "cloudresourcemanager.googleapis.com",
+      "cloudscheduler.googleapis.com",
+      "cloudtasks.googleapis.com",
+      "compute.googleapis.com",
+      "firestore.googleapis.com",
+      "iam.googleapis.com",
+      "iamcredentials.googleapis.com",
+      "run.googleapis.com",
+      "secretmanager.googleapis.com",
+      "serviceusage.googleapis.com",
+      "storage.googleapis.com",
+    ],
+    var.artifact_registry_mirror ? ["artifactregistry.googleapis.com"] : [],
+    local.cmek ? ["cloudkms.googleapis.com"] : [],
+  ))
+
+  shared_vpc     = length(var.runner_subnetworks) > 0
+  runner_regions = local.shared_vpc ? keys(var.runner_subnetworks) : keys(var.runner_regions)
+  runner_subnetworks = local.shared_vpc ? {
+    for r, s in var.runner_subnetworks : r => trimprefix(s, "https://www.googleapis.com/compute/v1/")
+  } : { for r, s in google_compute_subnetwork.runners : r => s.id }
+
+  ghcr_prefix   = "ghcr.io/"
+  mirror_repo   = "${var.name}-ghcr"
+  mirror_prefix = "${var.region}-docker.pkg.dev/${var.project_id}/${local.mirror_repo}/"
+  server_image  = var.artifact_registry_mirror ? "${local.mirror_prefix}${trimprefix(var.image, local.ghcr_prefix)}" : var.image
+
+  cmek                  = var.kms_key != null
+  firestore_kms_key     = local.cmek ? coalesce(var.firestore_kms_key, var.kms_key) : null
+  secret_locations      = coalesce(var.secret_replica_locations, [var.region])
+  secret_kms_keys       = local.cmek ? merge({ (var.region) = var.kms_key }, var.secret_kms_keys) : var.secret_kms_keys
+  secret_cmek_locations = [for l in local.secret_locations : l if lookup(local.secret_kms_keys, l, null) != null]
 
   public_service   = var.name
   internal_service = "${var.name}-internal"
@@ -80,12 +102,12 @@ locals {
   gcp_cloud_cfg = merge(
     {
       project        = var.project_id
-      regions        = sort(keys(var.runner_regions))
-      network        = google_compute_network.runners.id
-      subnetworks    = { for r, s in google_compute_subnetwork.runners : r => s.id }
+      regions        = sort(local.runner_regions)
+      subnetworks    = local.runner_subnetworks
       externalIP     = var.runner_external_ip
       serviceAccount = google_service_account.runner.email
     },
+    local.shared_vpc ? {} : { network = google_compute_network.runners[0].id },
     var.runner_disk_type == null ? {} : { diskType = var.runner_disk_type },
     length(var.runner_families) == 0 ? {} : { families = var.runner_families },
   )
@@ -138,6 +160,27 @@ resource "terraform_data" "ci_check" {
     precondition {
       condition     = var.github != null || var.gitlab != null || var.buildkite
       error_message = "Enable at least one CI provider: github, gitlab or buildkite."
+    }
+  }
+}
+
+resource "terraform_data" "options_check" {
+  lifecycle {
+    precondition {
+      condition     = !var.artifact_registry_mirror || startswith(var.image, local.ghcr_prefix)
+      error_message = "artifact_registry_mirror proxies ghcr.io only; image must start with ghcr.io/."
+    }
+    precondition {
+      condition     = var.kms_key == null || length(local.secret_cmek_locations) == length(local.secret_locations) || var.secret_automatic_replication
+      error_message = "With kms_key, every secret_replica_locations entry needs a key in secret_kms_keys (kms_key covers only region)."
+    }
+    precondition {
+      condition     = var.kms_key == null || !var.secret_automatic_replication
+      error_message = "CMEK for Secret Manager needs user-managed replication; secret_automatic_replication must be false with kms_key."
+    }
+    precondition {
+      condition     = var.kms_key == null || var.firestore_location == null || var.firestore_location == var.region || var.firestore_kms_key != null
+      error_message = "firestore_location differs from region: set firestore_kms_key to a key in the Firestore location."
     }
   }
 }
