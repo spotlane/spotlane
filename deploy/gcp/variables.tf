@@ -113,7 +113,7 @@ variable "runner_regions" {
 }
 
 variable "runner_external_ip" {
-  description = "Give each runner VM an ephemeral external IPv4 address. When false you must provide Cloud NAT yourself."
+  description = "Give each runner VM an ephemeral external IPv4 address. When false, runners reach the internet through Cloud NAT: runner_nat in the module's own network, or the host project's NAT with runner_subnetworks."
   type        = bool
   default     = true
 }
@@ -380,6 +380,29 @@ variable "secret_kms_keys" {
 
 variable "kms_grant_iam" {
   description = "Grant each service agent roles/cloudkms.cryptoKeyEncrypterDecrypter on its key. Set false when the key project's admins grant it."
+  type        = bool
+  default     = true
+}
+
+variable "runner_nat" {
+  description = "Create a Cloud Router and Cloud NAT gateway in each runner region of the module's own network, so runners without external IPs reach GitHub and other internet hosts. Not allowed with runner_subnetworks: there the host project owns NAT."
+  type        = bool
+  default     = false
+}
+
+variable "runner_image_projects" {
+  description = "Projects other than project_id that hold runner images. The controller gets roles/compute.imageUser in each, so runner_images may reference projects allowed by compute.trustedImageProjects."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for p in var.runner_image_projects : can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", p))])
+    error_message = "runner_image_projects entries must be project IDs."
+  }
+}
+
+variable "runner_image_projects_grant_iam" {
+  description = "Grant the controller roles/compute.imageUser in each runner_image_projects project. Set false when that project's admins grant it; the image_project_grants output lists the grants."
   type        = bool
   default     = true
 }

@@ -91,3 +91,12 @@ output "shared_vpc_grants" {
     member     = google_service_account.controller.member
   } if local.shared_vpc]
 }
+
+output "image_project_grants" {
+  description = "Grants each runner_image_projects project admin makes when runner_image_projects_grant_iam is false."
+  value = [for p in var.runner_image_projects : {
+    project = p
+    role    = "roles/compute.imageUser"
+    member  = google_service_account.controller.member
+  }]
+}

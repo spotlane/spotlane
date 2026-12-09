@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -194,6 +195,7 @@ func TestGCPEndToEnd(t *testing.T) {
 
 	writeTFVars(t, module, e, name)
 	r.must(ctx, "gcloud", "services", "enable", "cloudresourcemanager.googleapis.com", "--project="+e.project)
+	checkShieldedImage(ctx, t, r, e.runnerImage)
 	tf.must(ctx, "terraform", "init", "-input=false", "-lockfile=readonly")
 
 	runnerSA := name + "-runner@" + e.project + ".iam.gserviceaccount.com"
@@ -440,6 +442,33 @@ func checkFirestore(ctx context.Context, t *testing.T, r runner, e gcpEnv, db st
 	}
 	if field.IndexConfig.UsesAncestorConfig || len(field.IndexConfig.Indexes) != 0 {
 		t.Errorf("spend.repo is not exempt from single-field indexing: %s", out)
+	}
+}
+
+type guestOSFeature struct {
+	Type string `json:"type"`
+}
+
+var imageRef = regexp.MustCompile(`^(?:https://www\.googleapis\.com/compute/v1/)?projects/([^/]+)/global/images/(family/)?([^/]+)$`)
+
+func checkShieldedImage(ctx context.Context, t *testing.T, r runner, ref string) {
+	t.Helper()
+	m := imageRef.FindStringSubmatch(ref)
+	if m == nil {
+		t.Fatalf("SPOTLANE_LIVE_GCP_RUNNER_IMAGE %q is not projects/P/global/images/[family/]NAME", ref)
+	}
+	args := []string{"compute", "images", "describe", m[3], "--project=" + m[1], "--format=json"}
+	if m[2] != "" {
+		args = []string{"compute", "images", "describe-from-family", m[3], "--project=" + m[1], "--format=json"}
+	}
+	var img struct {
+		GuestOSFeatures []guestOSFeature `json:"guestOsFeatures"`
+	}
+	if err := json.Unmarshal([]byte(r.must(ctx, "gcloud", args...)), &img); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(img.GuestOSFeatures, func(f guestOSFeature) bool { return f.Type == "UEFI_COMPATIBLE" }) {
+		t.Errorf("runner image %s lacks UEFI_COMPATIBLE: it cannot boot as a Shielded VM with Secure Boot", ref)
 	}
 }
 

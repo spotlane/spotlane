@@ -8,8 +8,10 @@ runner_subnetworks = {
   "europe-west3" = "projects/host-project/regions/europe-west3/subnetworks/ci-runners"
 }
 
+runner_image_projects = ["image-project"]
+
 runner_images = {
-  "ubuntu24-full-x64" = "projects/example-project/global/images/spotlane-ubuntu24-x64"
+  "ubuntu24-full-x64" = "projects/image-project/global/images/spotlane-ubuntu24-x64"
 }
 
 secret_replica_locations = ["europe-west3"]

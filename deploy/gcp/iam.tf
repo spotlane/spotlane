@@ -123,3 +123,11 @@ resource "google_cloud_run_v2_service_iam_member" "internal_invoker_scheduler" {
   role     = "roles/run.invoker"
   member   = google_service_account.scheduler.member
 }
+
+resource "google_project_iam_member" "controller_image_user" {
+  for_each = var.runner_image_projects_grant_iam ? toset(var.runner_image_projects) : toset([])
+
+  project = each.value
+  role    = "roles/compute.imageUser"
+  member  = google_service_account.controller.member
+}

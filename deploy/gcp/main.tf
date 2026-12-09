@@ -167,6 +167,18 @@ resource "terraform_data" "ci_check" {
 resource "terraform_data" "options_check" {
   lifecycle {
     precondition {
+      condition     = !(var.runner_nat && local.shared_vpc)
+      error_message = "runner_nat applies to the module's own network only; with runner_subnetworks the Shared VPC host project provides Cloud NAT."
+    }
+    precondition {
+      condition     = local.shared_vpc || var.runner_external_ip || var.runner_nat
+      error_message = "Runners in the module's own network need internet egress: set runner_external_ip = true or runner_nat = true."
+    }
+    precondition {
+      condition     = !contains(var.runner_image_projects, var.project_id)
+      error_message = "runner_image_projects lists other projects only; the controller already uses images in project_id."
+    }
+    precondition {
       condition     = !var.artifact_registry_mirror || startswith(var.image, local.ghcr_prefix)
       error_message = "artifact_registry_mirror proxies ghcr.io only; image must start with ghcr.io/."
     }

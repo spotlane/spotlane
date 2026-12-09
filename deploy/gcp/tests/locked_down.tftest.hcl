@@ -91,10 +91,21 @@ run "regional_policy" {
 }
 
 run "no_external_ip" {
-  command = plan
+  command = apply
 
   variables {
     runner_external_ip = false
+    runner_nat         = true
+  }
+
+  assert {
+    condition     = keys(google_compute_router_nat.runners) == ["europe-west3"] && google_compute_router.runners["europe-west3"].network == google_compute_network.runners[0].id
+    error_message = "runner_nat must create a router and NAT gateway per runner region on the runner network"
+  }
+
+  assert {
+    condition     = google_compute_router_nat.runners["europe-west3"].source_subnetwork_ip_ranges_to_nat == "LIST_OF_SUBNETWORKS" && one(google_compute_router_nat.runners["europe-west3"].subnetwork).name == google_compute_subnetwork.runners["europe-west3"].id
+    error_message = "NAT must cover only the runner subnet"
   }
 
   assert {
@@ -351,4 +362,82 @@ run "billing_project" {
     condition     = output.control_plane_url != ""
     error_message = "billing_project must plan"
   }
+}
+
+run "no_egress_rejected" {
+  command = plan
+
+  variables {
+    runner_external_ip = false
+  }
+
+  expect_failures = [terraform_data.options_check]
+}
+
+run "nat_off_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(google_compute_router.runners) == 0 && length(google_compute_router_nat.runners) == 0
+    error_message = "no router or NAT unless runner_nat is set"
+  }
+}
+
+run "nat_rejected_with_shared_vpc" {
+  command = plan
+
+  variables {
+    runner_external_ip = false
+    runner_nat         = true
+    runner_subnetworks = {
+      "europe-west3" = "projects/host-project/regions/europe-west3/subnetworks/ci-runners"
+    }
+  }
+
+  expect_failures = [terraform_data.options_check]
+}
+
+run "image_projects" {
+  command = apply
+
+  variables {
+    runner_image_projects = ["image-project"]
+    runner_images = {
+      "ubuntu24-full-x64" = "projects/image-project/global/images/spotlane-ubuntu24-x64"
+    }
+  }
+
+  assert {
+    condition     = google_project_iam_member.controller_image_user["image-project"].role == "roles/compute.imageUser" && google_project_iam_member.controller_image_user["image-project"].member == google_service_account.controller.member
+    error_message = "the controller must get roles/compute.imageUser in each image project"
+  }
+
+  assert {
+    condition     = output.image_project_grants == [{ project = "image-project", role = "roles/compute.imageUser", member = google_service_account.controller.member }]
+    error_message = "image_project_grants must list the grant"
+  }
+}
+
+run "image_projects_without_grants" {
+  command = plan
+
+  variables {
+    runner_image_projects           = ["image-project"]
+    runner_image_projects_grant_iam = false
+  }
+
+  assert {
+    condition     = length(google_project_iam_member.controller_image_user) == 0
+    error_message = "no image project grants when runner_image_projects_grant_iam is false"
+  }
+}
+
+run "image_project_is_self_rejected" {
+  command = plan
+
+  variables {
+    runner_image_projects = ["example-project"]
+  }
+
+  expect_failures = [terraform_data.options_check]
 }

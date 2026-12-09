@@ -54,7 +54,7 @@ run them. Run them only with credentials for a dedicated sandbox, never with you
 | `SPOTLANE_LIVE_GCP_PROJECT` | yes | Sandbox project ID |
 | `SPOTLANE_LIVE_GCP_CREDENTIALS` | yes | Credential file for the sandbox (service account key or external account) |
 | `SPOTLANE_LIVE_GCP_REGION` | no | Default `us-central1` |
-| `SPOTLANE_LIVE_GCP_RUNNER_IMAGE` | yes | Compute Engine image for `ubuntu24-full-x64`, e.g. `projects/P/global/images/I` |
+| `SPOTLANE_LIVE_GCP_RUNNER_IMAGE` | yes | Compute Engine image for `ubuntu24-full-x64`, `projects/P/global/images/I` or `projects/P/global/images/family/F`. The test fails if it lacks the `UEFI_COMPATIBLE` guest OS feature that Shielded VM with Secure Boot needs |
 | `SPOTLANE_LIVE_RELEASE` | one of | Release tag to install from its bundle |
 | `SPOTLANE_LIVE_IMAGE` | one of | Server image by digest, to install `deploy/gcp` from this checkout |
 | `SPOTLANE_LIVE_GITHUB_APP_ID` | yes | Sandbox App ID |
