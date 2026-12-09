@@ -62,6 +62,16 @@ source "googlecompute" "ubuntu" {
   image_storage_locations = var.gcp_image_storage_locations
   labels                  = local.tags
 
+  network_project_id          = var.gcp_network_project_id != "" ? var.gcp_network_project_id : null
+  omit_external_ip            = var.gcp_omit_external_ip
+  use_internal_ip             = var.gcp_omit_external_ip || var.gcp_use_iap
+  use_iap                     = var.gcp_use_iap
+  use_os_login                = var.gcp_use_os_login
+  service_account_email       = var.gcp_service_account_email != "" ? var.gcp_service_account_email : null
+  enable_secure_boot          = var.gcp_shielded_vm
+  enable_vtpm                 = var.gcp_shielded_vm
+  enable_integrity_monitoring = var.gcp_shielded_vm
+
   metadata = {
     block-project-ssh-keys = "true"
   }

@@ -44,11 +44,34 @@ resource "google_secret_manager_secret" "runtime" {
     spotlane-secret = replace(replace(each.key, "/", "_"), "-", "_")
   }
 
-  replication {
-    auto {}
+  dynamic "replication" {
+    for_each = var.secret_automatic_replication ? [1] : []
+    content {
+      auto {}
+    }
   }
 
-  depends_on = [google_project_service.apis]
+  dynamic "replication" {
+    for_each = var.secret_automatic_replication ? [] : [1]
+    content {
+      user_managed {
+        dynamic "replicas" {
+          for_each = local.secret_locations
+          content {
+            location = replicas.value
+            dynamic "customer_managed_encryption" {
+              for_each = lookup(local.secret_kms_keys, replicas.value, null) == null ? [] : [local.secret_kms_keys[replicas.value]]
+              content {
+                kms_key_name = customer_managed_encryption.value
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  depends_on = [google_project_service.apis, google_kms_crypto_key_iam_member.cmek]
 }
 
 resource "google_secret_manager_secret_iam_member" "controller_runtime" {
@@ -178,11 +201,34 @@ resource "google_secret_manager_secret_version" "buildkite_api_token" {
 resource "google_secret_manager_secret" "server_config" {
   secret_id = "${var.name}-server-config"
 
-  replication {
-    auto {}
+  dynamic "replication" {
+    for_each = var.secret_automatic_replication ? [1] : []
+    content {
+      auto {}
+    }
   }
 
-  depends_on = [google_project_service.apis]
+  dynamic "replication" {
+    for_each = var.secret_automatic_replication ? [] : [1]
+    content {
+      user_managed {
+        dynamic "replicas" {
+          for_each = local.secret_locations
+          content {
+            location = replicas.value
+            dynamic "customer_managed_encryption" {
+              for_each = lookup(local.secret_kms_keys, replicas.value, null) == null ? [] : [local.secret_kms_keys[replicas.value]]
+              content {
+                kms_key_name = customer_managed_encryption.value
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  depends_on = [google_project_service.apis, google_kms_crypto_key_iam_member.cmek]
 }
 
 resource "google_secret_manager_secret_version" "server_config" {

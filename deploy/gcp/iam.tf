@@ -26,21 +26,23 @@ resource "google_project_iam_custom_role" "compute" {
   role_id     = "${replace(var.name, "-", "_")}_compute"
   title       = "Spotlane runner VM lifecycle"
   description = "Create, list and delete runner VMs; list machine types; poll zone operations."
-  permissions = [
-    "compute.disks.create",
-    "compute.images.useReadOnly",
-    "compute.instances.create",
-    "compute.instances.delete",
-    "compute.instances.get",
-    "compute.instances.list",
-    "compute.instances.setLabels",
-    "compute.instances.setMetadata",
-    "compute.instances.setServiceAccount",
-    "compute.machineTypes.list",
-    "compute.subnetworks.use",
-    "compute.subnetworks.useExternalIp",
-    "compute.zoneOperations.get",
-  ]
+  permissions = sort(concat(
+    [
+      "compute.disks.create",
+      "compute.images.useReadOnly",
+      "compute.instances.create",
+      "compute.instances.delete",
+      "compute.instances.get",
+      "compute.instances.list",
+      "compute.instances.setLabels",
+      "compute.instances.setMetadata",
+      "compute.instances.setServiceAccount",
+      "compute.machineTypes.list",
+      "compute.zoneOperations.get",
+    ],
+    local.shared_vpc ? [] : ["compute.subnetworks.use"],
+    local.shared_vpc || !var.runner_external_ip ? [] : ["compute.subnetworks.useExternalIp"],
+  ))
 
   depends_on = [google_project_service.apis]
 }
@@ -120,4 +122,12 @@ resource "google_cloud_run_v2_service_iam_member" "internal_invoker_scheduler" {
   location = google_cloud_run_v2_service.this["internal"].location
   role     = "roles/run.invoker"
   member   = google_service_account.scheduler.member
+}
+
+resource "google_project_iam_member" "controller_image_user" {
+  for_each = var.runner_image_projects_grant_iam ? toset(var.runner_image_projects) : toset([])
+
+  project = each.value
+  role    = "roles/compute.imageUser"
+  member  = google_service_account.controller.member
 }

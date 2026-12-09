@@ -21,8 +21,13 @@ variable "name" {
 }
 
 variable "image" {
-  description = "spotlane-server container image, pinned by digest (REGISTRY/PATH@sha256:...)."
+  description = "spotlane-server container image, pinned by digest (REGISTRY/PATH@sha256:...). Release bundles set the default to the released image."
   type        = string
+
+  validation {
+    condition     = can(regex("^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$", var.image))
+    error_message = "image must be pinned by digest, e.g. ghcr.io/spotlane/spotlane-server@sha256:<64 hex>."
+  }
 }
 
 variable "control_plane_url" {
@@ -108,7 +113,7 @@ variable "runner_regions" {
 }
 
 variable "runner_external_ip" {
-  description = "Give each runner VM an ephemeral external IPv4 address. When false you must provide Cloud NAT yourself."
+  description = "Give each runner VM an ephemeral external IPv4 address. When false, runners reach the internet through Cloud NAT: runner_nat in the module's own network, or the host project's NAT with runner_subnetworks."
   type        = bool
   default     = true
 }
@@ -305,5 +310,112 @@ variable "internal_auth" {
   validation {
     condition     = contains(["off", "oidc"], var.internal_auth)
     error_message = "internal_auth must be off or oidc."
+  }
+}
+
+variable "billing_project" {
+  description = "Quota and billing project for the provider's API calls (X-Goog-User-Project). Null sends none, so calls are checked against the caller's own project."
+  type        = string
+  default     = null
+}
+
+variable "runner_subnetworks" {
+  description = "Existing subnetworks for runner VMs, one per runner region (region => projects/HOST/regions/REGION/subnetworks/NAME or its https self-link), e.g. in a Shared VPC host project. When set, no network is created and runner_regions is ignored."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition = alltrue([for r, s in var.runner_subnetworks :
+      can(regex("^(https://www\\.googleapis\\.com/compute/v1/)?projects/[a-z0-9:.-]+/regions/${r}/subnetworks/[a-z0-9-]+$", s))
+    ])
+    error_message = "Each runner_subnetworks value must be projects/PROJECT/regions/REGION/subnetworks/NAME (optionally the https self-link) with REGION equal to its key."
+  }
+}
+
+variable "secret_automatic_replication" {
+  description = "Keep Secret Manager automatic replication. Only for installs created before user-managed replication was the default and not bound by a location policy: switching replication replaces every secret."
+  type        = bool
+  default     = false
+}
+
+variable "secret_replica_locations" {
+  description = "Secret Manager replica locations for user-managed replication. Null uses [region]."
+  type        = list(string)
+  default     = null
+
+  validation {
+    condition     = var.secret_replica_locations == null ? true : length(var.secret_replica_locations) > 0
+    error_message = "secret_replica_locations must not be empty."
+  }
+}
+
+variable "artifact_registry_mirror" {
+  description = "Create an Artifact Registry remote repository in region that proxies https://ghcr.io, and run the image through it. The image must be on ghcr.io and pinned by digest."
+  type        = bool
+  default     = false
+}
+
+variable "kms_key" {
+  description = "Cloud KMS key (projects/P/locations/L/keyRings/R/cryptoKeys/K) in region for CMEK on Firestore, the bucket, Secret Manager replicas in region, Artifact Registry and Cloud Run. Null uses Google-managed encryption. The key is not created here."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.kms_key == null ? true : can(regex("^projects/[^/]+/locations/[^/]+/keyRings/[^/]+/cryptoKeys/[^/]+$", var.kms_key))
+    error_message = "kms_key must be projects/PROJECT/locations/LOCATION/keyRings/RING/cryptoKeys/KEY."
+  }
+}
+
+variable "firestore_kms_key" {
+  description = "CMEK key for Firestore when firestore_location differs from region. Null uses kms_key."
+  type        = string
+  default     = null
+}
+
+variable "secret_kms_keys" {
+  description = "CMEK key per Secret Manager replica location (location => key). Locations missing here use kms_key when the location is region."
+  type        = map(string)
+  default     = {}
+}
+
+variable "kms_grant_iam" {
+  description = "Grant each service agent roles/cloudkms.cryptoKeyEncrypterDecrypter on its key. Set false when the key project's admins grant it."
+  type        = bool
+  default     = true
+}
+
+variable "runner_nat" {
+  description = "Create a Cloud Router and Cloud NAT gateway in each runner region of the module's own network, so runners without external IPs reach GitHub and other internet hosts. Not allowed with runner_subnetworks: there the host project owns NAT."
+  type        = bool
+  default     = false
+}
+
+variable "runner_image_projects" {
+  description = "Projects other than project_id that hold runner images. The controller gets roles/compute.imageUser in each, so runner_images may reference projects allowed by compute.trustedImageProjects."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for p in var.runner_image_projects : can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", p))])
+    error_message = "runner_image_projects entries must be project IDs."
+  }
+}
+
+variable "runner_image_projects_grant_iam" {
+  description = "Grant the controller roles/compute.imageUser in each runner_image_projects project. Set false when that project's admins grant it; the image_project_grants output lists the grants."
+  type        = bool
+  default     = true
+}
+
+variable "runner_nat_addresses" {
+  description = "Reserved static external addresses for runner_nat, per runner region (region => [projects/PROJECT/regions/REGION/addresses/NAME or its https self-link]), in project_id. Set switches the gateways to MANUAL_ONLY so runner egress uses only these IPs. Empty uses automatic allocation. The module never creates or deletes these addresses."
+  type        = map(list(string))
+  default     = {}
+
+  validation {
+    condition = alltrue(flatten([for r, addrs in var.runner_nat_addresses : concat([length(addrs) > 0], [for a in addrs :
+      can(regex("^(https://www\\.googleapis\\.com/compute/v1/)?projects/[a-z0-9:.-]+/regions/${r}/addresses/[a-z0-9-]+$", a))
+    ])]))
+    error_message = "Each runner_nat_addresses value must be a non-empty list of projects/PROJECT/regions/REGION/addresses/NAME (optionally the https self-link) with REGION equal to its key."
   }
 }

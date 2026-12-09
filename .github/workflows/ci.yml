@@ -76,15 +76,18 @@ jobs:
       - id: runner-image
         run: |
           echo "id=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
-          echo "TOOLS=$HOME/infra-tools" >> "$GITHUB_ENV"
-          echo "TF_PLUGIN_CACHE_DIR=$HOME/infra-tools/terraform-plugins" >> "$GITHUB_ENV"
+          {
+            echo "TOOLS=$HOME/infra-tools"
+            echo "TF_PLUGIN_CACHE_DIR=$HOME/infra-tools/terraform-plugins"
+            echo "TFLINT_PLUGIN_DIR=$HOME/infra-tools/tflint-plugins"
+          } >> "$GITHUB_ENV"
       - uses: actions/cache@v6
         with:
           path: ~/infra-tools
-          key: infra-tools-v1-${{ steps.runner-image.outputs.id }}-cfn-lint-${{ env.CFN_LINT_VERSION }}-bicep-${{ env.BICEP_VERSION }}-${{ hashFiles('deploy/gcp/.terraform.lock.hcl') }}
+          key: infra-tools-v1-${{ steps.runner-image.outputs.id }}-cfn-lint-${{ env.CFN_LINT_VERSION }}-bicep-${{ env.BICEP_VERSION }}-${{ hashFiles('deploy/gcp/.terraform.lock.hcl', 'deploy/gcp/.tflint.hcl') }}
       - name: install tools
         run: |
-          mkdir -p "$TF_PLUGIN_CACHE_DIR"
+          mkdir -p "$TF_PLUGIN_CACHE_DIR" "$TFLINT_PLUGIN_DIR"
           if [ ! -x "$TOOLS/cfn-lint/bin/cfn-lint" ]; then
             python3 -m venv "$TOOLS/cfn-lint"
             "$TOOLS/cfn-lint/bin/pip" install -q "cfn-lint==${CFN_LINT_VERSION}"
@@ -95,16 +98,17 @@ jobs:
           fi
       - name: cfn-lint
         run: '"$TOOLS/cfn-lint/bin/cfn-lint" deploy/aws/template.yaml'
-      - uses: hashicorp/setup-terraform@v4
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
         with:
           terraform_version: 1.17.3
           terraform_wrapper: false
-      - name: terraform
-        working-directory: deploy/gcp
-        run: |
-          terraform fmt -check -recursive
-          terraform init -backend=false -input=false
-          terraform validate
+      - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337
+        with:
+          tflint_version: v0.66.0
+      - name: gcp installer
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: deploy/scripts/check-gcp.sh
       - name: bicep
         working-directory: deploy/azure
         run: |

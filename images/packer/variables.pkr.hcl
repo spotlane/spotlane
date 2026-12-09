@@ -324,3 +324,39 @@ variable "azure_storage_account_type" {
   type    = string
   default = "Standard_LRS"
 }
+
+variable "gcp_network_project_id" {
+  type        = string
+  default     = ""
+  description = "Shared VPC host project of gcp_subnetwork; empty means gcp_project_id."
+}
+
+variable "gcp_omit_external_ip" {
+  type        = bool
+  default     = false
+  description = "Build VM without an external IP (constraints/compute.vmExternalIpAccess); needs Cloud NAT or IAP to reach it."
+}
+
+variable "gcp_use_iap" {
+  type        = bool
+  default     = false
+  description = "Connect to the build VM through an IAP TCP tunnel; needs a firewall rule from 35.235.240.0/20 on tcp:22."
+}
+
+variable "gcp_use_os_login" {
+  type        = bool
+  default     = false
+  description = "Use OS Login instead of metadata SSH keys (constraints/compute.requireOsLogin)."
+}
+
+variable "gcp_service_account_email" {
+  type        = string
+  default     = ""
+  description = "Service account attached to the build VM; empty uses the Compute Engine default."
+}
+
+variable "gcp_shielded_vm" {
+  type        = bool
+  default     = false
+  description = "Build on a Shielded VM with Secure Boot, vTPM and integrity monitoring (constraints/compute.requireShieldedVm)."
+}

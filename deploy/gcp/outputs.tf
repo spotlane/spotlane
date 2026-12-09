@@ -57,3 +57,53 @@ output "server_config" {
   description = "The rendered server.yaml (contains no secrets)."
   value       = yamlencode(local.server_config)
 }
+
+output "image" {
+  description = "spotlane-server image both Cloud Run services run."
+  value       = var.image
+}
+
+output "services" {
+  description = "Cloud Run service names, keyed public and internal."
+  value       = { for k, s in google_cloud_run_v2_service.this : k => s.name }
+}
+
+output "bucket" {
+  description = "Cloud Storage bucket for blobs."
+  value       = google_storage_bucket.blobs.name
+}
+
+output "firestore_database" {
+  description = "Firestore database ID."
+  value       = google_firestore_database.this.name
+}
+
+output "server_image" {
+  description = "Image reference Cloud Run pulls: image itself, or its Artifact Registry remote repository path with the same digest."
+  value       = local.server_image
+}
+
+output "shared_vpc_grants" {
+  description = "Grants the Shared VPC host project admin must make when runner_subnetworks is set: roles/compute.networkUser on each subnetwork for the controller, which creates the runner VMs."
+  value = [for r, s in local.runner_subnetworks : {
+    subnetwork = s
+    role       = "roles/compute.networkUser"
+    member     = google_service_account.controller.member
+  } if local.shared_vpc]
+}
+
+output "image_project_grants" {
+  description = "Grants each runner_image_projects project admin makes when runner_image_projects_grant_iam is false."
+  value = [for p in var.runner_image_projects : {
+    project = p
+    role    = "roles/compute.imageUser"
+    member  = google_service_account.controller.member
+  }]
+}
+
+output "runner_egress_ips" {
+  description = "Static egress IPv4 addresses of runner VMs per region, from runner_nat_addresses, for allowlists. Empty with automatic NAT allocation or per-VM external IPs, whose addresses change."
+  value = {
+    for r, addrs in local.nat_address_ids : r => [for a in addrs : data.google_compute_address.nat[a].address]
+  }
+}

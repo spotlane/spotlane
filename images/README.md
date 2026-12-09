@@ -199,6 +199,21 @@ except where the package metadata gives them.
   image. The `packer` user created by the guest agent stays (without authorized keys).
 - Arm64 builds use `t2a-standard-2` in `us-central1-a`; change `gcp_zone` if T2A is not offered
   in your zone.
+- Locked-down organizations: the build VM is an ordinary VM, so folder or organization policies
+  apply to it. Options, all off by default:
+
+  | Policy | Variables |
+  |---|---|
+  | `constraints/compute.requireOsLogin` | `gcp_use_os_login = true`: Packer connects with OS Login instead of a metadata SSH key; the build identity needs `roles/compute.osAdminLogin` |
+  | `constraints/compute.vmExternalIpAccess` | `gcp_omit_external_ip = true` (sets `use_internal_ip`, which Packer requires with it); Packer then needs a route to the VM: `gcp_use_iap = true` (IAP TCP forwarding, firewall rule from `35.235.240.0/20` on `tcp:22`, `roles/iap.tunnelResourceAccessor`) or a build host inside the VPC. The VM needs Cloud NAT to download packages |
+  | `compute.skipDefaultNetworkCreation`, Shared VPC | `gcp_subnetwork` plus `gcp_network_project_id` (host project) |
+  | `constraints/compute.requireShieldedVm` | `gcp_shielded_vm = true`: Secure Boot, vTPM and integrity monitoring on the build VM |
+  | `gcp.resourceLocations` | `gcp_image_storage_locations = ["<region>"]` (the default `us` is a multi-region) |
+  | `iam.disableServiceAccountKeyCreation` | authenticate Packer with Application Default Credentials from workload identity federation or an attached service account, never a key file; `gcp_service_account_email` picks the VM's identity |
+  | `constraints/compute.trustedImageProjects` | allow `ubuntu-os-cloud` (source image) for the build project and the image project for runner projects |
+
+  The runner VMs Spotlane starts never use SSH or metadata SSH keys: the agent starts from the
+  `startup-script` metadata key, so `enable-oslogin=TRUE` does not affect them.
 
 ### Azure
 
@@ -217,10 +232,10 @@ except where the package metadata gives them.
   ```sh
   az sig create -g spotlane-images -r spotlane
   az sig image-definition create -g spotlane-images -r spotlane -i ubuntu24-full-x64 \
-    --publisher acme --offer spotlane-runner --sku ubuntu24-full-x64 \
+    --publisher example --offer spotlane-runner --sku ubuntu24-full-x64 \
     --os-type Linux --os-state Generalized --hyper-v-generation V2 --architecture x64
   az sig image-definition create -g spotlane-images -r spotlane -i ubuntu24-full-arm64 \
-    --publisher acme --offer spotlane-runner --sku ubuntu24-full-arm64 \
+    --publisher example --offer spotlane-runner --sku ubuntu24-full-arm64 \
     --os-type Linux --os-state Generalized --hyper-v-generation V2 --architecture Arm64
   ```
 
@@ -300,7 +315,7 @@ images:
     "aws/us-east-1": "ami-0123456789abcdef0"
     "aws/eu-west-1": "ami-0fedcba9876543210"
     "azure": "/subscriptions/<sub>/resourceGroups/spotlane-images/providers/Microsoft.Compute/galleries/spotlane/images/ubuntu24-full-x64/versions/2026.1203.1500"
-    "gcp": "projects/acme-images/global/images/spotlane-ubuntu24-full-x64-20261203150000"
+    "gcp": "projects/example-images/global/images/spotlane-ubuntu24-full-x64-20261203150000"
 ```
 
 Options: `--last-run` (only the latest Packer run), `--gcp-family` (reference the image family),

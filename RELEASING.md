@@ -4,6 +4,8 @@ Spotlane ships one version for the CLI, the installers and the `spotlane-server`
 version comes from [release-please](https://github.com/googleapis/release-please) in this
 repository, driven by Conventional Commits. Before 1.0, breaking changes and features bump the
 minor version and fixes bump the patch version. The first release is `v0.1.0`.
+The operational plan (prerequisites, first release, upgrade order, per-cloud runbooks and
+verification) is [`docs/RELEASE_PLAN.md`](docs/RELEASE_PLAN.md).
 
 ## Flow
 

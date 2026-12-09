@@ -305,7 +305,7 @@ func TestPinReleaseRejects(t *testing.T) {
 			}
 		}, want: "not found"},
 		{name: "gcp variable missing", mutate: edit(gcpFile, "variable \"image\" {", "variable \"server_image\" {"), want: "variable \"image\" must appear exactly once"},
-		{name: "gcp already pinned", mutate: edit(gcpFile, "  type        = string\n}\n\nvariable \"control_plane_url\"", "  type        = string\n  default     = \""+ref("c")+"\"\n}\n\nvariable \"control_plane_url\""), want: "variable \"image\" is already pinned"},
+		{name: "gcp already pinned", mutate: edit(gcpFile, "released image.\"\n  type        = string\n", "released image.\"\n  type        = string\n  default     = \""+ref("c")+"\"\n"), want: "variable \"image\" is already pinned"},
 		{name: "bicep param missing", mutate: edit(bicepFile, "param serverImage string\n", "param image string\n"), want: "param serverImage must appear exactly once"},
 		{name: "bicep already pinned", mutate: edit(bicepFile, "param serverImage string\n", "param serverImage string = '"+ref("c")+"'\n"), want: "param serverImage is already pinned"},
 		{name: "arm param missing", mutate: edit(armFile, "    \"serverImage\": {\n      \"type\": \"string\",", "    \"image\": {\n      \"type\": \"string\","), want: "parameters.serverImage is missing"},
@@ -453,13 +453,13 @@ func TestBundleInstallers(t *testing.T) {
 	}
 
 	gcp := readTarGz(t, filepath.Join(out1, "spotlane-gcp-v0.1.0.tar.gz"))
-	for _, want := range []string{"variables.tf", "main.tf", ".terraform.lock.hcl", "terraform.tfvars.example"} {
+	for _, want := range []string{"variables.tf", "main.tf", ".terraform.lock.hcl", "terraform.tfvars.example", "terraform.tfvars.locked-down.example", "tests/pinned/release.tftest.hcl", "tests/mocks/google/google.tfmock.hcl"} {
 		if _, ok := gcp["spotlane-gcp-v0.1.0/"+want]; !ok {
 			t.Errorf("gcp bundle lacks %s", want)
 		}
 	}
 	for name := range gcp {
-		if strings.Contains(name, "/.terraform/") || strings.HasSuffix(name, "/terraform.tfvars") || strings.Contains(name, ".tfstate") || strings.HasSuffix(name, "/.gitignore") {
+		if strings.Contains(name, "/.terraform/") || strings.HasSuffix(name, "/terraform.tfvars") || strings.Contains(name, ".tfstate") || strings.HasSuffix(name, "/.gitignore") || strings.HasSuffix(name, "/.tflint.hcl") || strings.Contains(name, "/.claude/") {
 			t.Errorf("gcp bundle contains %s", name)
 		}
 	}
