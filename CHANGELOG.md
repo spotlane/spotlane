@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.2](https://github.com/spotlane/spotlane/compare/v0.2.1...v0.2.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **aws:** one SQS queue policy per queue ([#20](https://github.com/spotlane/spotlane/issues/20)) ([1ee60f5](https://github.com/spotlane/spotlane/commit/1ee60f5b48de4e5f68e16c75527d7c9e451c7127))
+* **images:** prefix build logs without GNU sed ([#21](https://github.com/spotlane/spotlane/issues/21)) ([d9a5cf0](https://github.com/spotlane/spotlane/commit/d9a5cf0f80ab8adfa0b7757802afa84a71854323))
+
 ## [0.2.1](https://github.com/spotlane/spotlane/compare/v0.2.0...v0.2.1) (2026-12-10)
 
 
