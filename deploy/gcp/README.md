@@ -25,12 +25,16 @@ control plane, not by Terraform.
 | Secret Manager | `spotlane-github_2Fprivate-key`, … | CI credentials, see [CI secrets](#ci-secrets) |
 | Secret Manager | `spotlane-server-config` | the rendered `server.yaml`, mounted read-only at `/etc/spotlane/server.yaml` |
 | (all secrets) | | user-managed replication in `region` (or `secret_replica_locations`); see [Locked-down organizations](#locked-down-organizations) |
-| VPC network + one subnet per runner region | `spotlane-runners` | no firewall rules, so only the implied deny-ingress / allow-egress rules apply. Not created when `runner_subnetworks` is set |
+| VPC network + one subnet per runner region | `spotlane-runners` | no firewall rules for runners, so only the implied deny-ingress / allow-egress rules apply to them (the build SSH rule targets build VMs only). Not created when `runner_subnetworks` is set |
 | Cloud Router + Cloud NAT per runner region | `spotlane-runners-REGION` | only with `runner_nat`: NAT for the runner subnet, automatic or `runner_nat_addresses` IPs |
 | Artifact Registry remote repository | `spotlane-ghcr` | only with `artifact_registry_mirror`: proxies `https://ghcr.io` in `region` |
+| Cloud Run job | `spotlane-image-builder` | with `runner_image_build` (default): builds the runner images in the project; see [Runner images](#runner-images) |
+| Cloud Scheduler job | `spotlane-image-build` | with `runner_image_build` and `runner_image_build_schedule`: weekly rebuild |
+| Firewall rule | `spotlane-build-ssh` | with `runner_image_build` on the module's own network: `tcp:22` from the build region's runner subnet to the build VM service account only |
+| Cloud Router + Cloud NAT in the build region | `spotlane-runners-REGION` | with `runner_image_build` on the module's own network when `runner_nat` is off: egress for the build VMs, which have no external IP |
 | KMS key grants | — | only with `kms_key` (and `kms_grant_iam`): `roles/cloudkms.cryptoKeyEncrypterDecrypter` for each service agent |
-| Service accounts | `spotlane-controller`, `spotlane-scheduler`, `spotlane-runner` | see [IAM](#iam) |
-| Custom role | `spotlane_compute` | VM lifecycle permissions only |
+| Service accounts | `spotlane-controller`, `spotlane-scheduler`, `spotlane-runner`; with `runner_image_build` also `spotlane-builder`, `spotlane-build-vm` | see [IAM](#iam) |
+| Custom roles | `spotlane_compute`; with `runner_image_build` also `spotlane_image_builder` | VM lifecycle permissions only; build VM and image permissions only |
 
 APIs are left enabled on destroy. Each is enabled in `project_id`; the "caller project" column
 lists the APIs that must also be enabled in the project Google checks for the caller's own
@@ -47,6 +51,7 @@ Google rejects a call with `SERVICE_DISABLED` when the API is off there.
 | `cloudbilling` | yes | server (Cloud Billing Catalog prices) | no |
 | `artifactregistry` | with `artifact_registry_mirror` | Terraform, Cloud Run image pull | yes |
 | `cloudkms` | with `kms_key` | Terraform (key IAM); services encrypt with the key | yes, and in the key's project |
+| `oslogin` | with `runner_image_build_os_login` | Packer imports its temporary SSH key into the builder's OS Login profile | no |
 
 The server runs as the attached `spotlane-controller` account, whose own project is `project_id`,
 so its calls are checked there.
@@ -64,14 +69,17 @@ Prerequisites:
 - Terraform ≥ 1.11 (write-only arguments and ephemeral resources). Cloud Shell ships Terraform;
   check `terraform version` and install a newer official binary from
   https://developer.hashicorp.com/terraform/install if it is older.
-- Runner images (Compute Engine images with the `spotlane` agent at `/usr/local/bin/spotlane`).
+- Nothing for runner images: the install builds them in your project (see
+  [Runner images](#runner-images)). Bring your own with `runner_images` instead if you prefer.
 - A CI integration: a GitHub App (`deploy/github-app`), GitLab (`deploy/gitlab`) or Buildkite
   (`deploy/buildkite`).
 
 ### From a release (recommended)
 
 Each release has `spotlane-gcp-vX.Y.Z.tar.gz`, this module with `variable "image"` defaulting to
-the released `ghcr.io/spotlane/spotlane-server@sha256:…` digest. Do not set `image` yourself.
+the released `ghcr.io/spotlane/spotlane-server@sha256:…` digest and `variable "runner_image_builder"`
+to the released `ghcr.io/spotlane/spotlane-image-builder@sha256:…` digest. Do not set either
+yourself.
 
 ```bash
 VERSION=vX.Y.Z
@@ -100,7 +108,9 @@ Then set the webhook URL from `terraform output github_webhook_url` on the GitHu
 GitLab/Buildkite equivalents) and delete the local key file.
 
 The first `apply` takes a few minutes: Firestore composite indexes are built before the services
-start, so the first list query does not fail for a missing index.
+start, so the first list query does not fail for a missing index. It also starts the first runner
+image build, which runs for about 20 to 40 minutes after `apply` returns; jobs queued before it
+finishes wait for the image (see [Runner images](#runner-images)).
 
 ### From source
 
@@ -108,7 +118,9 @@ start, so the first list query does not fail for a missing index.
 
 `deploy/gcp` on `main` (and the Cloud Shell button, which clones `main`) has no image default.
 Pass a digest-pinned image explicitly (`-var image=ghcr.io/spotlane/spotlane-server@sha256:…`);
-tags are rejected.
+tags are rejected. The same holds for the builder: pass
+`-var runner_image_builder=ghcr.io/spotlane/spotlane-image-builder@sha256:…`, or set
+`runner_image_build = false` and `runner_images`.
 
 ### Run the installer from your own pipeline
 
@@ -234,7 +246,70 @@ The first pull caches the image in the project; later revisions and cold starts 
 on GHCR. The Cloud Run service agent gets `roles/artifactregistry.reader` on the repository
 ([Cloud Run and Artifact Registry](https://cloud.google.com/artifact-registry/docs/integrate-cloud-run)).
 The release bundle is unchanged: `image` stays the pinned GHCR reference and the rewrite happens
-in the module.
+in the module. The image builder job pulls `runner_image_builder` through the same repository
+(`terraform output image_builder_image`).
+
+## Runner images
+
+Runner VMs boot Spotlane runner images (Ubuntu with Docker, the CI agents and the `spotlane`
+agent). Spotlane hosts no images: the install builds them in `project_id` with the
+`spotlane-image-builder` container, the same Packer templates as `images/` in this repository.
+
+| When | How |
+|---|---|
+| Install, and every upgrade that changes `runner_image_builder` or `runner_image_build_images` | `start_execution_token` on the Cloud Run job (derived from both) starts one execution when `apply` creates or updates the job. `apply` does not wait for the build |
+| Weekly, for Ubuntu security fixes | Cloud Scheduler job `NAME-image-build`, `runner_image_build_schedule` (default `0 3 * * 0`, Sundays 03:00 UTC), `POST https://run.googleapis.com/v2/projects/P/locations/R/jobs/J:run` with an OAuth token of `NAME-scheduler`. `null` turns it off |
+| By hand | `terraform output -raw image_build_command`, i.e. `gcloud run jobs execute NAME-image-builder --project P --region R` |
+
+Each execution builds every image in `runner_image_build_images` in parallel (default
+`ubuntu24-full-x64` and `ubuntu24-full-arm64`; `ubuntu22-full-*` are also available), publishes
+it as a new image in the family `spotlane-IMAGE`, then deletes the older images of that family
+that carry the label `spotlane-builder=installer`, keeping the newest `runner_image_keep`
+(default 3) for rollback. Images you made yourself are never deleted. The server boots
+`projects/PROJECT/global/images/family/spotlane-IMAGE`, which Compute Engine resolves to the
+newest image of the family, so a finished build takes effect for the next runner without an
+`apply` (`terraform output runner_images`). Entries in `runner_images` override a built image of
+the same name or add other images; with `runner_image_build = false`, `runner_images` is required.
+Jobs that ask for an image before its first build has finished fail to launch; re-run them once the
+execution has succeeded (`gcloud run jobs executions list --job NAME-image-builder --region R`).
+
+How a build runs: the Cloud Run job runs as `NAME-builder` with Direct VPC egress (private ranges
+only) into the runner subnet of the build region, so Packer reaches the temporary build VM on its
+internal IP over SSH. The build VM has no external IP, runs as `NAME-build-vm` (no roles, instead
+of the Compute Engine default service account) and reaches Ubuntu mirrors and downloads through
+Cloud NAT. The build region is `region` when it is a runner region, otherwise the first runner
+region; the zone is `runner_image_build_zone` or zone `b` of that region. Executions time out after
+4 hours and are not retried.
+
+| Requirement | Own network | Shared VPC (`runner_subnetworks`) |
+|---|---|---|
+| SSH from the job to the build VM | firewall rule `NAME-build-ssh`, created by the module | the host admin adds `terraform output image_build_firewall`: ingress `tcp:22` from the build subnet's primary range to the `NAME-build-vm` service account |
+| Egress of the build VM | `runner_nat`, or else a router and NAT gateway the module creates in the build region only | the host's Cloud NAT on the build subnet |
+| Subnet use | the custom role | `roles/compute.networkUser` on the build subnet for `NAME-builder` and the Cloud Run service agent (`terraform output shared_vpc_grants`) |
+| IP addresses | Direct VPC egress takes a few addresses of the subnet while an execution runs | the same |
+| Order | the module creates the rule and NAT before the job, so the first build can start at once | make the grants and the rule before the first `apply` (the service accounts are `NAME-builder@PROJECT` and `NAME-build-vm@PROJECT`), or re-run the build once they exist |
+| `arm64` images | T2A machines (`t2a-standard-2`), only in some zones (e.g. `us-central1-a/b/f`, `europe-west4-a/b/c`, `asia-southeast1-b/c`). Elsewhere set `runner_image_build_zone` or drop `ubuntu24-full-arm64` from `runner_image_build_images`; a failed arch does not stop the others | the same |
+
+Organization policies: `compute.trustedImageProjects` must allow `ubuntu-os-cloud` (the base
+image) and `project_id` (the built images). `compute.vmExternalIpAccess` is satisfied: build VMs
+have no external IP. Under `compute.requireOsLogin` set `runner_image_build_os_login = true`; under
+`compute.requireShieldedVm` set `runner_image_build_shielded_vm = true` (build VMs only; runner VMs
+are still not supported, see [Open points](#open-points)). Images are stored in the build region
+(`runner_image_storage_locations` to change), which satisfies `gcp.resourceLocations`. Built
+images are encrypted with Google-managed keys even with `kms_key`: the Packer templates set no
+image key yet.
+
+Cost per build (US list prices): two `e2-standard-2`/`t2a-standard-2` VMs for about 30 minutes
+with a 10 GB `pd-balanced` disk (≈ $0.10), the Cloud Run job (1 vCPU, 2 GiB, mostly idle while
+Packer waits; ≈ $0.10 per hour, within the free tier for weekly builds), Cloud NAT data processing
+for ~2 GiB of downloads (≈ $0.10), and image storage at $0.05 per GB-month for
+`runner_image_keep` × images × ~5 GB (≈ $1.50 per month with the defaults). About **$2 per month**
+with weekly builds, plus $0.005 per hour for each NAT IP the module's build NAT gateway holds
+(automatic allocation; none when `runner_nat` already covers the build region). The scheduler job is the second of the three free Cloud Scheduler jobs.
+
+Turn it off with `runner_image_build = false` and set `runner_images` to images you build with
+`images/` yourself (`make -C images build IMAGE=ubuntu24-full-x64 CLOUD=gcp`) or copy from elsewhere; `apply` then deletes the
+job, scheduler job, firewall rule, service accounts and custom role, and leaves the images.
 
 ## Variables
 
@@ -264,7 +339,17 @@ in the module.
 | `secret_kms_keys` | `{}` | CMEK key per extra secret replica location |
 | `kms_grant_iam` | `true` | Grant the service agents the key role; `false` when the key owners grant it |
 | `billing_project` | `null` | Quota and billing project for Terraform's API calls (`user_project_override`) |
-| `runner_images` | — | Image name used in job labels → Compute Engine image |
+| `runner_images` | `{}` | Image name used in job labels → Compute Engine image. Overrides or adds to the built images; required with `runner_image_build = false` |
+| `runner_image_build` | `true` | Build the runner images in `project_id`; see [Runner images](#runner-images) |
+| `runner_image_builder` | release digest | `spotlane-image-builder` image, pinned by digest. Empty on `main`: set it or turn `runner_image_build` off |
+| `runner_image_build_images` | `["ubuntu24-full-x64", "ubuntu24-full-arm64"]` | Images to build, out of `ubuntu24-full-*` and `ubuntu22-full-*` (`x64`, `arm64`) |
+| `runner_image_build_schedule` | `0 3 * * 0` | Cron (UTC) of the weekly rebuild; `null` turns it off |
+| `runner_image_keep` | `3` | Builder-made images kept per image |
+| `runner_image_build_zone` | zone `b` of the build region | Zone of the build VMs, in a runner region (`arm64` needs T2A) |
+| `runner_image_build_machine_types` | `{x64 = "e2-standard-2", arm64 = "t2a-standard-2"}` | Build VM machine type per architecture |
+| `runner_image_storage_locations` | `[build region]` | Storage location of the built images |
+| `runner_image_build_os_login` | `false` | OS Login for Packer's SSH (`compute.requireOsLogin`) |
+| `runner_image_build_shielded_vm` | `false` | Shielded build VMs (`compute.requireShieldedVm`) |
 | `runner_image_projects` | `[]` | Other projects holding `runner_images`; the controller gets `roles/compute.imageUser` in each |
 | `runner_image_projects_grant_iam` | `true` | `false` when that project's admins grant it (`terraform output image_project_grants`) |
 | `runner_disk_type` | provider default | e.g. `pd-balanced` |
@@ -295,12 +380,12 @@ already satisfies the ones marked "default".
 | `storage.uniformBucketLevelAccess` | default: `uniform_bucket_level_access = true`, no ACLs |
 | `compute.skipDefaultNetworkCreation` | default: the module never uses the `default` network; it creates `NAME-runners` or uses `runner_subnetworks` |
 | Shared VPC | `runner_subnetworks`; see below |
-| `compute.vmExternalIpAccess` | `runner_external_ip = false`, plus `runner_nat = true` on the module's own network or Cloud NAT from the Shared VPC host |
-| `compute.requireOsLogin` | default: runner VMs are configured only through the `startup-script` and `spotlane-tags` metadata keys and never use SSH keys; `enable-oslogin=TRUE` changes nothing for them. Image builds: `gcp_use_os_login` in `images/` |
-| `compute.trustedImageProjects` | allow the project that holds `runner_images` (and `ubuntu-os-cloud` for image builds). Images in another project: list it in `runner_image_projects` |
-| `compute.requireShieldedVm` | **not supported yet**: the server does not set Secure Boot on runner VMs (see [Open points](#open-points)) |
-| `iam.disableCrossProjectServiceAccountUsage` | default: every service account (`spotlane-controller`, `spotlane-scheduler`, `spotlane-runner`) is created in `project_id` and attached only to resources there; no service account from another project is attached |
-| CMEK required (`gcp.restrictNonCmekServices`) | `kms_key`; Cloud Tasks and Cloud Scheduler need extra steps, see [CMEK](#cmek) |
+| `compute.vmExternalIpAccess` | `runner_external_ip = false`, plus `runner_nat = true` on the module's own network or Cloud NAT from the Shared VPC host. Image build VMs never get an external IP |
+| `compute.requireOsLogin` | default: runner VMs are configured only through the `startup-script` and `spotlane-tags` metadata keys and never use SSH keys; `enable-oslogin=TRUE` changes nothing for them. Image builds: `runner_image_build_os_login = true` |
+| `compute.trustedImageProjects` | allow `project_id` (built images) and `ubuntu-os-cloud` (base image of the builds), plus any project that holds `runner_images`. Images in another project: list it in `runner_image_projects` |
+| `compute.requireShieldedVm` | **not supported yet**: the server does not set Secure Boot on runner VMs (see [Open points](#open-points)). Image build VMs: `runner_image_build_shielded_vm = true` |
+| `iam.disableCrossProjectServiceAccountUsage` | default: every service account (`spotlane-controller`, `spotlane-scheduler`, `spotlane-runner`, `spotlane-builder`, `spotlane-build-vm`) is created in `project_id` and attached only to resources there; no service account from another project is attached |
+| CMEK required (`gcp.restrictNonCmekServices`) | `kms_key`; Cloud Tasks and Cloud Scheduler need extra steps, see [CMEK](#cmek). The image builder job uses the key; built images and build VM disks do not yet (see [Runner images](#runner-images)) |
 | APIs checked in the caller's project | see the API table above; `billing_project` sends an explicit quota project |
 
 ### Shared VPC and existing subnetworks
@@ -315,13 +400,14 @@ The host project admin grants, per subnetwork (`terraform output shared_vpc_gran
 | Principal | Role | On | Why |
 |---|---|---|---|
 | `spotlane-controller@PROJECT.iam.gserviceaccount.com` | `roles/compute.networkUser` | each runner subnetwork | it calls `instances.insert` with that subnetwork; the role holds `compute.subnetworks.use` and `compute.subnetworks.useExternalIp` ([Compute Engine IAM roles](https://cloud.google.com/compute/docs/access/iam), [Shared VPC](https://cloud.google.com/vpc/docs/shared-vpc)) |
+| `spotlane-builder@PROJECT.iam.gserviceaccount.com` | `roles/compute.networkUser` | the build region's subnetwork | with `runner_image_build`: Packer creates the build VM in it |
+| `service-PROJECT_NUMBER@serverless-robot-prod.iam.gserviceaccount.com` | `roles/compute.networkUser` | the build region's subnetwork | with `runner_image_build`: Direct VPC egress of the image builder job ([Direct VPC egress with Shared VPC](https://cloud.google.com/run/docs/configuring/shared-vpc-direct-vpc)) |
 
 No other grant is needed: runner VMs are single instances (no managed instance group, so the
-Google APIs service agent is not involved), and Cloud Run does not attach to the VPC (no Direct
-VPC egress or connector, so the Cloud Run service agent needs no `networkUser`). If you add Direct
-VPC egress yourself, grant `roles/compute.networkUser` on that subnet to
-`service-PROJECT_NUMBER@serverless-robot-prod.iam.gserviceaccount.com`
-([Direct VPC egress with Shared VPC](https://cloud.google.com/run/docs/configuring/shared-vpc-direct-vpc)).
+Google APIs service agent is not involved), and the Cloud Run services do not attach to the VPC;
+only the image builder job does. With `runner_image_build` the host admin also adds the SSH rule
+from `terraform output image_build_firewall` (the module cannot create firewall rules in the host
+project) and the subnet needs Cloud NAT, because the build VMs have no external IP.
 
 Firewall and routing on the host network:
 
@@ -330,6 +416,7 @@ Firewall and routing on the host network:
 | Egress from runners to the internet (CI provider, package registries, `*.run.app`, `storage.googleapis.com`) | yes | the host's Cloud NAT on the subnet when `runner_external_ip = false` (`runner_nat` is rejected here: the host owns routers and NAT); external IPs need `compute.vmExternalIpAccess` to allow them |
 | Private Google Access on the subnet | recommended | Google API traffic (signed-URL blob transfers to Cloud Storage) skips Cloud NAT and its per-GiB charge |
 | Ingress to runners | no | the agent only dials out. Runner VMs carry no network tags; target rules at the `spotlane-runner` service account |
+| Ingress `tcp:22` from the build subnet's primary range to the `spotlane-build-vm` service account | with `runner_image_build` | Packer's SSH from the image builder job to the temporary build VM (`terraform output image_build_firewall`) |
 | IAP SSH (`35.235.240.0/20` to `tcp:22`, target service account `spotlane-runner`) | optional | debugging only; with OS Login, users need `roles/compute.osLogin` and `roles/iap.tunnelResourceAccessor` |
 | Routes (VPN, Interconnect) | no | runners use the host network's routes as they are; the module adds none |
 
@@ -376,10 +463,10 @@ project. Each item names the variable that changes it.
 | Role | For |
 |---|---|
 | `roles/serviceusage.serviceUsageAdmin` | enable APIs, create service identities |
-| `roles/iam.serviceAccountAdmin` | create the three service accounts and their IAM |
-| `roles/iam.roleAdmin` | the `NAME_compute` custom role |
+| `roles/iam.serviceAccountAdmin` | create the service accounts and their IAM |
+| `roles/iam.roleAdmin` | the `NAME_compute` and `NAME_image_builder` custom roles |
 | `roles/resourcemanager.projectIamAdmin` | project-level grants (custom role, `datastore.user`) |
-| `roles/iam.serviceAccountUser` | deploy Cloud Run, Cloud Tasks and Cloud Scheduler as the controller and scheduler |
+| `roles/iam.serviceAccountUser` | deploy Cloud Run, Cloud Tasks and Cloud Scheduler as the controller, scheduler and builder |
 | `roles/run.admin` | Cloud Run services and their IAM |
 | `roles/datastore.owner` | Firestore database, indexes, TTLs |
 | `roles/storage.admin` | the bucket |
@@ -387,6 +474,7 @@ project. Each item names the variable that changes it.
 | `roles/cloudtasks.admin` | queue and queue IAM |
 | `roles/cloudscheduler.admin` | tick job |
 | `roles/compute.networkAdmin` | own network, subnets, routers and NAT (not needed with `runner_subnetworks`) |
+| `roles/compute.securityAdmin` | the `NAME-build-ssh` firewall rule (`runner_image_build` on the module's own network) |
 | `roles/artifactregistry.admin` | with `artifact_registry_mirror` |
 | `roles/cloudkms.admin` on the key (or a grant made by the key owner) | with `kms_key` and `kms_grant_iam` |
 | `roles/resourcemanager.projectIamAdmin` in each `runner_image_projects` project | with `runner_image_projects_grant_iam` |
@@ -398,15 +486,16 @@ Run it keyless (workload identity federation or an attached service account); no
 | Item | Requirement |
 |---|---|
 | Subnet | one per runner region, given in `runner_subnetworks`. Private Google Access on. No PSC endpoint or Cloud DNS zone is needed |
-| Grant | `roles/compute.networkUser` on each runner subnet to `spotlane-controller@PROJECT.iam.gserviceaccount.com` (`terraform output shared_vpc_grants`). It covers `compute.subnetworks.use` and, with external IPs, `useExternalIp` |
-| Direct VPC egress | not used; Cloud Run reaches nothing in the VPC, so the Cloud Run service agent needs no grant |
-| Egress | `runner_external_ip = true` (the org must allow external IPs), or `false` with Cloud NAT on the runner subnet, owned by the host |
-| Firewall | egress only, the implied allow-egress is enough. No ingress rule. Optional IAP SSH: `35.235.240.0/20` to `tcp:22`, target service account `spotlane-runner@PROJECT` |
+| Grant | `roles/compute.networkUser` on each runner subnet to `spotlane-controller@PROJECT.iam.gserviceaccount.com`, and with `runner_image_build` on the build subnet to `spotlane-builder@PROJECT` and the Cloud Run service agent (`terraform output shared_vpc_grants`). It covers `compute.subnetworks.use` and, with external IPs, `useExternalIp` |
+| Direct VPC egress | only the image builder job (`runner_image_build`), into the build region's subnet, private ranges only |
+| Egress | `runner_external_ip = true` (the org must allow external IPs), or `false` with Cloud NAT on the runner subnet, owned by the host. Image builds always need Cloud NAT on the build subnet |
+| Firewall | egress, the implied allow-egress is enough. With `runner_image_build` one ingress rule: `tcp:22` from the build subnet's primary range to `spotlane-build-vm@PROJECT` (`terraform output image_build_firewall`). Optional IAP SSH: `35.235.240.0/20` to `tcp:22`, target service account `spotlane-runner@PROJECT` |
 | Routes | runners use the host's routes, including future VPN or Interconnect routes |
 | Untrusted code | prefer the [isolated own network](#isolated-network-for-untrusted-code) over Shared VPC for runners that build fork or untrusted pull requests |
 
-Subnet size: one IP per running runner VM; nothing else uses the subnet (no Direct VPC egress,
-no load balancer, no PSC). Deleted VMs release their IP at once. Size for peak concurrency plus
+Subnet size: one IP per running runner VM; besides runners only image builds use the subnet (a
+few addresses for the builder job's Direct VPC egress and one per build VM while a build runs; no
+load balancer, no PSC). Deleted VMs release their IP at once. Size for peak concurrency plus
 the VMs still shutting down and Spot replacements, roughly 2× peak. For a peak of 40 runners a
 `/25` (124 usable; Google reserves 4 addresses per range) is the minimum and a `/24` (252) is
 comfortable; a `/20` (4,092 usable) is
@@ -419,8 +508,8 @@ See [Locked-down organizations](#locked-down-organizations). Summary: `gcp.resou
 `compute.skipDefaultNetworkCreation`, `compute.requireOsLogin` and
 `iam.disableCrossProjectServiceAccountUsage` work with the defaults;
 `compute.vmExternalIpAccess` needs `runner_external_ip = false` plus NAT;
-`compute.trustedImageProjects` needs the image project allowed (and `runner_image_projects` when
-it is not the runner project); `compute.requireShieldedVm` is **not supported yet** (server
+`compute.trustedImageProjects` needs `project_id`, `ubuntu-os-cloud` (image builds) and any other
+image project allowed (and `runner_image_projects` when it is not the runner project); `compute.requireShieldedVm` is **not supported yet** (server
 change pending); `gcp.restrictNonCmekServices` needs `kms_key` and the manual Cloud Tasks step.
 
 ### CI job identity
@@ -511,7 +600,13 @@ repository key of every bucket.
 | `spotlane-controller` | `roles/secretmanager.secretAccessor` | each runtime secret (keys, CI, auth) and `server-config` | secrets, config mount |
 | `spotlane-controller` | `roles/secretmanager.secretVersionAdder` | `auth/session-keys` and the enabled CI providers' secrets | session-key rotation; setup wizard `POST /api/v1/setup/secrets` |
 | `spotlane-controller` | `roles/run.invoker` | internal service | OIDC identity of Cloud Tasks pushes |
-| `spotlane-scheduler` | `roles/run.invoker` | internal service | OIDC identity of the tick job, nothing else |
+| `spotlane-scheduler` | `roles/run.invoker` | internal service | OIDC identity of the tick job |
+| `spotlane-scheduler` | `roles/run.invoker` | the `NAME-image-builder` job | OAuth identity of the weekly rebuild (`run.jobs.run`), nothing else |
+| `spotlane-builder` | custom `spotlane_image_builder`: `compute.instances.{create,delete,get,setLabels,setMetadata,setServiceAccount}`, `compute.disks.{create,delete,get,useReadOnly}`, `compute.images.{create,delete,get,getFromFamily,list,setLabels,useReadOnly}`, `compute.{zoneOperations,globalOperations,machineTypes,zones,projects}.get`, plus `compute.networks.get`, `compute.subnetworks.{get,use}` (own network only) and `compute.instances.{osLogin,osAdminLogin}` (with `runner_image_build_os_login`) | project | Packer `googlecompute`: temporary build VM and disk, image from the disk; listing and deleting old builder-labelled images |
+| `spotlane-builder` | `roles/iam.serviceAccountUser` | `spotlane-build-vm` | attach the build VM service account (instead of the Compute Engine default) |
+| `spotlane-builder` | `roles/compute.networkUser` (granted by the host admin) | the build subnetwork | Shared VPC builds |
+| `spotlane-build-vm` | none | — | identity of the temporary build VMs |
+| Cloud Run service agent | `roles/compute.networkUser` (granted by the host admin) | the build subnetwork | Direct VPC egress of the builder job under Shared VPC |
 | Cloud Tasks service agent | `roles/iam.serviceAccountUser` | `spotlane-controller` | mint OIDC tokens for tasks |
 | `spotlane-runner` | none | — | only needs to exist so VMs can fetch an identity token |
 
@@ -527,7 +622,14 @@ names as writable; writing those fails because no such secret or grant exists. R
 the runner account that grants nothing.
 
 Not scoped further: Compute permissions are project-wide because instance names are generated at
-launch and `list` permissions cannot be conditioned on names.
+launch and `list` permissions cannot be conditioned on names. The same holds for the builder:
+Packer names its VM and disk `packer-UUID` and the images `spotlane-IMAGE-TIMESTAMP`, and image
+`list` is project-wide, so its role is a custom role with only the permissions above rather than
+`roles/compute.instanceAdmin.v1` plus `roles/compute.storageAdmin` (snapshots, all disks, IAM on
+images). Pruning is limited by the builder script, which deletes only images labelled
+`spotlane-builder=installer` and `spotlane-image=IMAGE`; IAM cannot condition on labels. The
+controller needs nothing new for built images: `compute.images.useReadOnly` in `project_id`
+covers booting from an image family there.
 
 ## Secrets and Terraform state
 
@@ -618,7 +720,8 @@ without a version, failure triage works without Buildkite job logs.
 
 `internal/cloud/gcp` supports `externalIP: true`, which adds a `ONE_TO_ONE_NAT` access config to
 each VM; without it the VM needs Cloud NAT for egress. This installer defaults to external IPs and
-creates no Cloud NAT:
+creates no Cloud NAT for runners (image builds get one in the build region, see
+[Runner images](#runner-images)):
 
 | Option | Price (us list) |
 |---|---|
@@ -627,8 +730,9 @@ creates no Cloud NAT:
 | Cloud NAT | $0.0014 / VM-hour (up to 32 VMs) **plus $0.045 / GiB processed** plus $0.005 / hour per NAT IP |
 
 CI jobs download a lot (images, dependencies), so per-GiB NAT processing dominates; an external IP
-also costs nothing when no VM runs. Ingress is still denied: the network has no allow rules, so
-the implied deny-ingress rule blocks all inbound connections. Subnets enable Private Google
+also costs nothing when no VM runs. Ingress is still denied: the network has no allow rules for
+runners (the build SSH rule targets only the build VM service account), so the implied
+deny-ingress rule blocks all inbound connections to runners. Subnets enable Private Google
 Access, so Google API traffic (Cloud Storage blob transfers) bypasses NAT. Set
 `runner_external_ip = false` only if your policy forbids external IPs. On the module's own
 network add `runner_nat = true`: one Cloud Router and NAT gateway per runner region, NAT for the
@@ -808,7 +912,7 @@ database).
 |---|---|---|---|
 | Cloud Run (internal) tick | 43,200 requests, ~0.5 s × 1 vCPU, 0.5 GiB | yes (2 M requests, 180,000 vCPU-s, 360,000 GiB-s) | ≈ $0.52 CPU + $0.03 memory + $0.02 requests |
 | Firestore | ~4 queries per tick, each billed ≥ 1 read: ~175,000 reads | yes (50,000 reads/day) | ≈ $0.05 |
-| Cloud Scheduler | 1 job | yes (3 jobs) | $0.10 |
+| Cloud Scheduler | 2 jobs (tick, weekly image build) | yes (3 jobs) | $0.20 |
 | Secret Manager | 7 active versions (2 keys, 2 auth, config, 2 GitHub; 8 with a confidential OIDC client), a few hundred accesses | 6 versions and 10,000 accesses are free | ≈ $0.42 (the 7th version ≈ $0.06 beyond the free tier) |
 | Cloud Tasks, Storage, Compute API, Billing Catalog API | ~0 | — | ~$0 |
 | Runner VMs, external IPs | none | — | $0 |
@@ -877,6 +981,8 @@ had shipped yet) see these changes in `terraform plan`:
 | `runner_nat` on or off | routers and NAT gateways created or destroyed | running VMs without external IPs lose egress while it is off | — |
 | `runner_image_projects` | `compute.imageUser` grants created | none | — |
 | `runner_nat_addresses` set or removed | NAT gateways updated in place (`AUTO_ONLY` ↔ `MANUAL_ONLY`) | connections in flight through the old IPs drop; do it with no jobs running | — |
+| Upgrading to a release with runner image builds | builder job, service accounts, custom role, scheduler job, firewall rule and (own network without `runner_nat`) a router and NAT gateway in the build region created; `spotlane-scheduler` description updated; a build starts | none: your `runner_images` entries still win over the built images of the same name. Remove them once the first build has succeeded to switch to the built images | `runner_image_build = false` |
+| A new `runner_image_builder` (every release) | the builder job updated in place, a build starts | none; runners keep booting the previous image until the build finishes | — |
 
 ## Teardown
 
@@ -893,6 +999,11 @@ terraform destroy -var firestore_deletion_policy=DELETE
 - Deleted custom roles and service accounts keep their IDs reserved for a while; reinstall with a
   different `name` if `apply` reports the ID as taken.
 - Enabled APIs are left enabled.
+- Built runner images are not managed by Terraform and stay. Delete them with
+  `gcloud compute images list --project P --filter='labels.spotlane-builder=installer'` and
+  `gcloud compute images delete …`. Let a running image build finish (or cancel it with
+  `gcloud run jobs executions cancel`) first, or its build VM stays behind
+  (`gcloud compute instances list --filter='name~^packer-'`).
 
 ## Open points
 
@@ -907,6 +1018,13 @@ terraform destroy -var firestore_deletion_policy=DELETE
 - Per-job private IP (`private=true` label) is not honoured on GCP: `externalIP` applies to every
   runner of an install.
 - Cloud Tasks CMEK is a manual `gcloud` step until the provider has a resource for it.
+- Runner image builds are covered by offline plan tests only. Not yet confirmed on a live project:
+  the builder custom role is complete for Packer `googlecompute`; a token change on an existing
+  job starts exactly one execution and an update that keeps the token starts none; and the first
+  build on a fresh install does not fail on IAM propagation (re-run it with
+  `terraform output -raw image_build_command` if it does).
+- Built images and build disks are not encrypted with `kms_key`: the Packer templates in `images/`
+  have no `image_encryption_key` variable yet.
 
 - Open in Cloud Shell clones `main`, which is never pinned, so it needs `-var image=…`. Pointing it
   at a release needs the pinned module in git (a release branch) or a different flow.

@@ -14,6 +14,34 @@ fi
 version="$1" out="$2"
 repro_require_version "$version"
 
+aws_default() {
+  awk -v name="$1" '
+    /^[^ #]/ { section = $0 }
+    inblock && ($0 ~ /^[^ ]/ || $0 ~ /^  [^ ]/) { inblock = 0 }
+    section ~ /^Parameters:/ && $0 ~ ("^  " name ":[ ]*$") { inblock = 1; next }
+    inblock && /^    Default:/ { sub(/^    Default:[ ]*/, ""); gsub(/["'\'']/, ""); print }
+  ' "$root/deploy/aws/template.yaml"
+}
+
+gcp_default() {
+  awk -v name="$1" '
+    $0 ~ ("^variable \"" name "\" \\{") { inblock = 1; next }
+    inblock && /^\}/ { inblock = 0 }
+    inblock && /^  default[ ]*=/ { sub(/^[^=]*=[ ]*/, ""); gsub(/"/, ""); print }
+  ' "$root/deploy/gcp/variables.tf"
+}
+
+builder_re='ghcr\.io/spotlane/spotlane-image-builder@sha256:[0-9a-f]{64}'
+aws_builder="$(aws_default RunnerImageBuilderSourceImage)"
+gcp_builder="$(gcp_default runner_image_builder)"
+bicep_builder="$(sed -n "s/^param runnerImageBuilder string = '\(.*\)'\$/\1/p" "$root/deploy/azure/main.bicep")"
+arm_builder="$(jq -r '.parameters.runnerImageBuilder.defaultValue // empty' "$root/deploy/azure/azuredeploy.json")"
+for pair in "aws:$aws_builder" "gcp:$gcp_builder" "azure-bicep:$bicep_builder" "azure-arm:$arm_builder"; do
+  [[ "${pair#*:}" =~ ^${builder_re}$ ]] || repro_die "${pair%%:*} installer is not pinned to an image builder digest (run deploy/scripts/pin-release.sh first)"
+done
+[[ "$aws_builder" == "$gcp_builder" && "$aws_builder" == "$bicep_builder" && "$aws_builder" == "$arm_builder" ]] \
+  || repro_die "installers are pinned to different image builders"
+
 aws_ref="$(awk '
   /^[^ #]/ { section = $0 }
   inblock && ($0 ~ /^[^ ]/ || $0 ~ /^  [^ ]/) { inblock = 0 }

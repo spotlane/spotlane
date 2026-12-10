@@ -14,10 +14,13 @@ job, spot preferred) are created by the server in a separate resource group.
 
 | File | Purpose |
 |---|---|
-| `main.bicep` | Subscription-scope entry point: two resource groups, subscription custom role, modules |
+| `main.bicep` | Subscription-scope entry point: resource groups, subscription custom role, modules |
 | `modules/controlplane.bicep` | Identity, Cosmos DB, Storage, Key Vault, Container Apps environment/app/job, data-plane RBAC, `server.yaml` |
 | `modules/runners.bicep` | Runner VNet/subnet/NSG, optional NAT gateway |
 | `modules/runner-rbac.bicep` | Custom role on the runner resource group |
+| `modules/images.bicep` | Compute Gallery, image definitions, image builder identity, gallery RBAC |
+| `modules/image-build-rbac.bicep` | Contributor for the image builder on the build resource group |
+| `modules/image-builder.bicep` | Scheduled image build job and the deployment script that starts it |
 | `scripts/bootstrap-secrets.sh` | Deployment script: creates keys and CI placeholders in Key Vault only when absent |
 | `azuredeploy.json` | ARM JSON compiled from `main.bicep` (the portal button only accepts ARM JSON) |
 | `example.bicepparam` | Example parameters (CLI deployments) |
@@ -34,7 +37,15 @@ job, spot preferred) are created by the server in a separate resource group.
 ├─ Storage (no shared key): queue spotlane, blob container spotlane
 ├─ Key Vault (RBAC mode, soft delete 7 days)
 ├─ <prefix>-bootstrap-id + deployment script  (keyMode=script)
-└─ Log Analytics workspace                    (enableLogs=true)
+├─ Log Analytics workspace                    (enableLogs=true)
+├─ <prefix>-image-build  job, cron runnerImageBuildSchedule  (runnerImageBuild=true)
+└─ <prefix>-image-start-id + deployment script               (runnerImageBuildOnDeploy=true)
+
+<prefix>-images (runnerImageBuild=true)        <prefix>-image-build (runnerImageBuild=true)
+├─ <prefix>_images Compute Gallery             └─ temporary Packer build VMs, disks, NICs,
+│  ├─ ubuntu24-full-x64   (x64, Gen2)             public IPs, VNets (created and deleted per build)
+│  └─ ubuntu24-full-arm64 (Arm64, Gen2)
+└─ <prefix>-image-builder-id (user-assigned MI)
 ```
 
 ### Cosmos DB containers
@@ -165,11 +176,15 @@ block, which the template always writes.
   template creates resource groups, two custom role definitions and role assignments.
 - Resource providers registered: `Microsoft.App`, `Microsoft.DocumentDB`, `Microsoft.Storage`,
   `Microsoft.KeyVault`, `Microsoft.Network`, `Microsoft.Compute`, `Microsoft.ManagedIdentity`,
-  `Microsoft.OperationalInsights`, `Microsoft.ContainerInstance` (deployment script).
-- A runner image containing `/usr/local/bin/spotlane` (agent), referenced by `runnerImageX64` /
-  `runnerImageArm64` (`Publisher:Offer:Sku:Version`, a Compute Gallery image id, or
-  `/CommunityGalleries/...`). If it is a private gallery image in another resource group, grant the
-  server identity `Microsoft.Compute/galleries/images/versions/read` on it.
+  `Microsoft.OperationalInsights`, `Microsoft.ContainerInstance` (deployment scripts).
+- Runner images: by default the template builds them in your subscription (see
+  [Runner images](#runner-images)). With `runnerImageBuild=false`, bring an image containing
+  `/usr/local/bin/spotlane` (agent), referenced by `runnerImageX64` / `runnerImageArm64`
+  (`Publisher:Offer:Sku:Version`, a Compute Gallery image id, or `/CommunityGalleries/...`). If it
+  is a private gallery image in another resource group, grant the server identity
+  `Microsoft.Compute/galleries/images/versions/read` on it.
+- Quota for one `Standard_D2s_v5` (x64) and one `Standard_D2ps_v5` (arm64) on-demand VM in
+  `runnerLocation` while an image build runs.
 - An SSH public key (`ssh-keygen -t ed25519 -f runner && cat runner.pub`); runners have no inbound
   access, keep or discard the private key.
 - Optional: the Azure intermediate CA certificates (PEM) from the Azure Certificate Authority
@@ -184,9 +199,11 @@ block, which the template always writes.
 2. Fill `serverImage`, `runnerSshPublicKey`, the CI section (e.g. `githubAppId`,
    `githubPrivateKey`, `githubWebhookSecret` from `spotlane github-app create`, see
    `deploy/github-app`; GitLab and Buildkite: `deploy/gitlab`, `deploy/buildkite`),
-   `runnerImageX64`, optionally `azureCaPem` and `adminPrincipalId` (your object id, to manage
-   secrets later).
-3. After deployment, read the outputs: `controlPlaneUrl`, `githubWebhookUrl`.
+   optionally `runnerImageX64` / `runnerImageArm64` (only to use your own images instead of the
+   built ones), `azureCaPem` and `adminPrincipalId` (your object id, to manage secrets later).
+3. After deployment, read the outputs: `controlPlaneUrl`, `githubWebhookUrl`,
+   `runnerImageBuildCommand`. The first runner image build takes 30–60 minutes; CI jobs cannot
+   start a runner until it has published a version.
 4. If you left CI secrets empty, set them, then restart the revision:
 
    ```bash
@@ -243,7 +260,14 @@ URL-encoded raw URL of `azuredeploy.json`.
 | `adminToken`, `sessionKey` | empty | `keyMode=provided` only; required on the first deployment, then empty keeps the stored value |
 | `adminPrincipalId`, `adminPrincipalType` | empty, `User` | Gets Key Vault Secrets Officer |
 | `runnerSshPublicKey` | required | |
-| `runnerImageX64`, `runnerImageArm64` | empty | Become `images.ubuntu24-full-{x64,arm64}.azure` (the server's default image names) |
+| `runnerImageX64`, `runnerImageArm64` | empty | Become `images.ubuntu24-full-{x64,arm64}.azure` (the server's default image names). Empty with `runnerImageBuild=true` = the built gallery image definition id (latest version); an explicit value wins |
+| `runnerImageBuilder` | required (pinned in release bundles) | `spotlane-image-builder` container image; pin a digest |
+| `runnerImageBuild` | true | Build runner images in this subscription. false: at least one of `runnerImageX64` / `runnerImageArm64` is required, else the deployment fails |
+| `runnerImageBuildOnDeploy` | true | Start a build during deployment when `runnerImageBuilder` or `runnerImageBuildImages` changes |
+| `runnerImageBuildSchedule` | `0 3 * * 0` | Rebuild cron, UTC (Sundays 03:00) |
+| `runnerImageKeep` | 3 | Gallery versions kept per image |
+| `runnerImageBuildImages` | `ubuntu24-full-x64`, `ubuntu24-full-arm64` | Drop arm64 in regions without `Dpsv5` VMs |
+| `runnerImageResourceGroupName`, `runnerImageBuildResourceGroupName` | `<prefix>-images`, `<prefix>-image-build` | Gallery group; dedicated build group (the builder is Contributor on it) |
 | `runnerOsDiskType` | `StandardSSD_LRS` | |
 | `runnerOutbound` | `default` | `default` or `natGateway` (see Networking) |
 | `runnerVnetAddressPrefix`, `runnerSubnetAddressPrefix` | `10.80.0.0/16`, `10.80.0.0/20` | /20 = 4,091 usable addresses = concurrent runners |
@@ -252,6 +276,63 @@ URL-encoded raw URL of `azuredeploy.json`.
 | `queueLengthPerReplica` | 20 | KEDA `queueLength` target |
 | `enableTickJob` | true | Needs a server with `tick` |
 | `enableLogs` | true | Log Analytics workspace (30-day retention) |
+
+## Runner images
+
+With `runnerImageBuild=true` (the default) runner images are built in your subscription from the
+pinned `runnerImageBuilder` container (Packer `azure-arm`, `images/builder`); no image is pulled
+from a Spotlane-hosted gallery.
+
+- **Where.** A Compute Gallery `<prefix>_images` in `<prefix>-images` (region `runnerLocation`)
+  with one image definition per entry of `runnerImageBuildImages` (Linux, generalized, Hyper-V
+  Gen2, identifier `spotlane` / `spotlane-runner` / `<image>`). Versions are named
+  `YYYY.MMDD.hhmm`. Unless `runnerImageX64` / `runnerImageArm64` are set, the server config
+  points at the image **definition** id, which Azure resolves to the latest version at VM
+  creation, so a finished build is used by the next runner without a redeploy.
+- **When.** On deployment: a deployment script starts the job whenever `runnerImageBuilder` (pinned
+  per release) or the image list changes, so every release upgrade rebuilds. The script resource
+  is kept 26 days (`retentionInterval`); a redeploy after that starts one extra build even without
+  a change. Weekly: the job's own schedule, `runnerImageBuildSchedule` (UTC), picks up Ubuntu and
+  package updates.
+- **Manual run.** Use the `runnerImageBuildCommand` output:
+
+  ```bash
+  az containerapp job start -n <prefix>-image-build -g <prefix>-control-plane
+  az containerapp job execution list -n <prefix>-image-build -g <prefix>-control-plane -o table
+  ```
+
+  Logs are in Log Analytics (`ContainerAppConsoleLogs_CL`, `enableLogs=true`).
+- **Locked-down subscriptions.** Deployment scripts need Azure Container Instances and create a
+  temporary storage account with shared key access [deployment-script]; a policy that denies either
+  fails the deployment. Set `runnerImageBuildOnDeploy=false` and start the job manually after each
+  upgrade; the weekly schedule still runs.
+- **Disabling.** `runnerImageBuild=false` plus `runnerImageX64` and/or `runnerImageArm64`.
+  Resources from an earlier build-enabled deployment stay (incremental mode): delete
+  `<prefix>-images`, `<prefix>-image-build` and the `<prefix>-image-build` job yourself.
+- **Retention.** After each build, versions beyond `runnerImageKeep` (oldest first) are deleted
+  per image. A failed build publishes nothing and leaves the previous versions in place.
+- **Network.** Packer creates a VNet, a public IP and a NIC for each build VM in
+  `<prefix>-image-build` and connects over SSH from the job's outbound address [packer-azure] (Container Apps
+  egress, not fixed). SSH uses a key generated per build; the VM lives for the length of the build.
+  An egress firewall on the Container Apps environment must allow SSH (TCP 22) to Azure public IPs
+  and HTTPS to Azure Resource Manager, Ubuntu mirrors and `ghcr.io`.
+- **Identity.** Container Apps jobs have no IMDS endpoint, and Packer's managed-identity auth only
+  uses IMDS, so the builder signs in with `az login --identity --client-id <builder clientId>`
+  (the job's `IDENTITY_ENDPOINT`) and Packer uses Azure CLI auth; pruning uses a token from the same
+  endpoint. The job therefore sets `AZURE_CLIENT_ID` to `<prefix>-image-builder-id` and passes the
+  subscription explicitly (`PKR_VAR_azure_subscription_id`).
+- **Timeouts and orphans.** One execution may run 4 hours (`replicaTimeout` 14400 s) and is not
+  retried (`replicaRetryLimit` 0) so a hung build never stacks a second one. A replica killed at the
+  timeout cannot run Packer's cleanup, so its VM, disk, NIC, public IP and VNet stay in
+  `<prefix>-image-build`. That group is used only for builds: when no execution is running, delete
+  everything in it (`az resource list -g <prefix>-image-build`). A manual start during a running
+  execution runs a second build in parallel; avoid it.
+- **Cost (estimate).** Per build: two on-demand VMs (`Standard_D2s_v5`, `Standard_D2ps_v5`, each
+  about $0.08–$0.10/hour in `eastus`) with a standard OS disk and a public IP for 30–60 minutes,
+  plus the job (1 vCPU, 2 GiB) for the same time; about $0.10–$0.25 per build, under $1/month
+  with the weekly schedule. Gallery storage: `runnerImageKeep` versions per image, billed as
+  Standard LRS snapshot storage of the used OS disk size (a few GB each), roughly $1–$2/month for
+  two images. Check [retail-prices] for your region.
 
 ## Attested-data intermediates
 
@@ -309,6 +390,7 @@ scale rule. Roles are derived from the calls in `internal/platform/azure` and `i
 | Key Vault | Key Vault Secrets User (`4633458b-…`) | `Secrets.Get` |
 | Each writable secret: `auth-2fsession-2dkeys` and the enabled CI provider's two secrets | Custom "Spotlane secret writer": data action `Microsoft.KeyVault/vaults/secrets/setSecret/action` only | `Secrets.Put` (`SetSecret`, which adds a version): session-key rotation, setup wizard `POST /api/v1/setup/secrets` |
 | Runner resource group | Custom "Spotlane runner operator": `virtualMachines/{read,write,delete}`, `disks/{read,write,delete}`, `networkInterfaces/{read,write,delete,join/action}`, `virtualNetworks/subnets/join/action` | `Launch` (NIC, VM with implicit OS disk), `Terminate` (VM, NIC, disk), `ListManaged` (VM list) |
+| Compute Gallery `<prefix>_images` (`runnerImageBuild=true`) | Reader (`acdd72a7-…`) | VM create with a gallery image id reads the image definition and versions |
 | Subscription | Custom "Spotlane compute reader": `Microsoft.Compute/skus/read`, `Microsoft.Compute/locations/operations/read`, `Microsoft.Compute/locations/diskOperations/read`, `Microsoft.Network/locations/operations/read`, `Microsoft.Network/locations/operationResults/read` | Resource SKUs - List is subscription-scoped; long-running-operation status URLs live under `/subscriptions/<id>/providers/<RP>/locations/...` |
 
 Not granted: Resource Graph (`useResourceGraphEviction` is off by default),
@@ -331,6 +413,19 @@ afterwards). CI secrets in `provided` mode are not created by the template, so t
 write them; set them with `az keyvault secret set`. The wizard also lists disabled providers'
 secret names as writable; writing those fails because the server cannot write them.
 The custom role is defined in the control-plane resource group (assignable scope = that group).
+
+Image build identities (`runnerImageBuild=true`):
+
+| Identity | Scope | Role | Why |
+|---|---|---|---|
+| `<prefix>-image-builder-id` (job) | Compute Gallery `<prefix>_images` | Compute Gallery Artifacts Publisher (`85a2d0d9-…`) [gallery-roles] | Packer creates image versions; the builder lists and deletes old versions |
+| `<prefix>-image-builder-id` (job) | Resource group `<prefix>-image-build` | Contributor (`b24988ac-…`) | Packer's ARM deployment of the build VM, NIC, public IP, VNet; capture and cleanup |
+| `<prefix>-image-start-id` (deployment script) | Job `<prefix>-image-build` | Custom "Spotlane image build starter": `Microsoft.App/jobs/read`, `Microsoft.App/jobs/start/action` | `az containerapp job start` |
+
+The builder has no subscription-level role, which is why it needs a dedicated, pre-created build
+group instead of Packer's temporary one. Anyone who can change or start the image build job can
+publish runner images that every CI job then boots; treat job write/start rights like the
+right to change runner images.
 
 The bootstrap identity only has Key Vault Secrets Officer on the vault. Note that anyone who can
 start the tick job (`Microsoft.App/jobs/start/action`) can run code with the server identity
@@ -485,7 +580,8 @@ https://azure.microsoft.com/pricing/details/bandwidth/); not included above.
 ## Upgrade
 
 Redeploy the same template with the new `serverImage` (portal: redeploy from the deployment, or the
-CLI command above). Leave secret parameters empty to keep stored values. With `keyMode=script` the
+CLI command above). A new release also pins a new `runnerImageBuilder`, which starts a runner image
+build during the deployment; runners keep using the previous image version until it finishes. Leave secret parameters empty to keep stored values. With `keyMode=script` the
 script re-runs and changes nothing that exists; with `keyMode=provided` pass the same keys. For an
 image-only change:
 
@@ -503,12 +599,16 @@ idempotently.
 ```bash
 az group delete -n <prefix>-runners --yes          # VMs, NICs, disks, VNet (and NAT)
 az group delete -n <prefix>-control-plane --yes
+az group delete -n <prefix>-image-build --yes      # runnerImageBuild=true
+az group delete -n <prefix>-images --yes           # gallery: delete image versions first if this fails
 az keyvault purge -n <keyVaultName>                # soft-deleted for 7 days otherwise; the name stays reserved
 az role assignment delete --assignee <serverIdentityPrincipalId> --scope /subscriptions/<id>
 az role definition delete --name "Spotlane compute reader (<prefix>-control-plane)"
 az role definition list --custom-role-only true --query "[?starts_with(roleName, 'Spotlane secret writer (<prefix>-control-plane')].name" -o tsv \
   | xargs -I{} az role definition delete --name {} --scope /subscriptions/<id>/resourceGroups/<prefix>-control-plane
 az role definition delete --name "Spotlane runner operator (<prefix>-control-plane)" --scope /subscriptions/<id>/resourceGroups/<prefix>-runners
+az role definition list --custom-role-only true --query "[?starts_with(roleName, 'Spotlane image build starter (<prefix>-control-plane')].name" -o tsv \
+  | xargs -I{} az role definition delete --name {} --scope /subscriptions/<id>/resourceGroups/<prefix>-control-plane
 ```
 
 Delete the runner group first, or make sure no CI jobs are running, so no VM is orphaned. Custom
@@ -521,6 +621,9 @@ role definitions and the subscription-level assignment are not removed with the 
 - `bash -n scripts/bootstrap-secrets.sh`: OK.
 - Auth: same Bicep CLI 0.49.2 build and lint after adding the `auth` block, OIDC parameters and the
   secret-scope writer role; no errors, no warnings.
+- Runner image build: same Bicep CLI 0.49.2 build and lint, `bicep build-params example.bicepparam`
+  OK; the release pin rewrite of `runnerImageBuilder` was checked to change one line in each file and
+  keep `azuredeploy.json` equal to a build of the pinned `main.bicep`.
 - Not deployed, no what-if (no Azure credentials used).
 
 ## Open points
@@ -535,12 +638,19 @@ role definitions and the subscription-level assignment are not removed with the 
 - The control-plane URL is derived as `https://<app>.<environment defaultDomain>`; override with
   `controlPlaneUrl` for a custom domain.
 - One runner region per deployment.
+- Runner image build, not verified in a live subscription: the exact actions in Compute Gallery
+  Artifacts Publisher used by Packer's gallery capture and by version deletion, Packer needing
+  nothing outside the build group (marketplace image reads are not scoped), and RBAC propagation
+  before the first execution (the start script retries for 5 minutes; Packer itself does not).
+- The `fail()` guard for "no runner image" relies on ARM evaluating only the chosen `if` branch.
 
 ## Sources
 
 - [aca-scale] https://learn.microsoft.com/azure/container-apps/scale-app
 - [aca-billing] https://learn.microsoft.com/azure/container-apps/billing
 - [aca-jobs] https://learn.microsoft.com/azure/container-apps/jobs
+- [gallery-roles] https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/compute (Compute Gallery Artifacts Publisher)
+- [packer-azure] https://developer.hashicorp.com/packer/integrations/hashicorp/azure/latest/components/builder/arm
 - [aca-secrets] https://learn.microsoft.com/azure/container-apps/manage-secrets
 - [aca-identity] https://learn.microsoft.com/azure/container-apps/managed-identity
 - [keda-queue] https://keda.sh/docs/latest/scalers/azure-storage-queue/

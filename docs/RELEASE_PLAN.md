@@ -294,7 +294,7 @@ history and the spend view.
 | D7 | Supported upgrade window | how many releases back an install may jump (schema two-step makes skipping risky) | |
 | D8 | v0.1.0 scope | GCP only as supported at launch, or all three clouds | AWS and Azure installers are not yet verified end to end. |
 | D9 | Azure schema readiness signal | how operators see Cosmos re-index completion (portal metric vs. `az cosmosdb sql container show` index transformation progress) | Decide in the Azure pass. |
-| D10 | Runner images | operators build them from `images/` today; whether releases should publish runner images per cloud | Every install needs them; affects install time. |
+| D10 | Runner images | Decided 2026-12-10: installers build them in the operator's account with the release's `spotlane-image-builder` image, on install/upgrade and weekly (`images/README.md`, "In-account builds"). Spotlane hosts no runner images | First install waits for the first build (about 30 to 60 minutes). |
 | D12 | Shielded VM runners | The server sets no `ShieldedInstanceConfig` on runner VMs, so `compute.requireShieldedVm` blocks launches. Add `clouds.gcp.shieldedVM` (Secure Boot, vTPM, integrity monitoring) in `spotlane-server` `internal/cloud/gcp/launch.go`, then a module variable | Server change; not done here. |
 | D13 | Cloud Tasks CMEK | Provider 8.12 has no resource for the per-region Cloud Tasks CMEK config; the module grants the Cloud Tasks agent the key role and the README gives the `gcloud tasks cmek-config update` step. Automate later or keep manual | |
 | D14 | Runner network tags | The server sets no network tags, so firewall rules can target only the runner service account. Add a `clouds.gcp.networkTags` server option if landing zones need tag-based rules | Server change. |

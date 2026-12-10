@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "6932813478325962853"
+      "templateHash": "8308614215422649847"
     }
   },
   "parameters": {
@@ -285,14 +285,79 @@
       "type": "string",
       "defaultValue": "",
       "metadata": {
-        "description": "Runner image reference for x64 jobs (Publisher:Offer:Sku:Version or a gallery image id). Must contain /usr/local/bin/spotlane."
+        "description": "Runner image reference for x64 jobs (Publisher:Offer:Sku:Version or a gallery image id). Must contain /usr/local/bin/spotlane. Empty with runnerImageBuild = the built gallery image."
       }
     },
     "runnerImageArm64": {
       "type": "string",
       "defaultValue": "",
       "metadata": {
-        "description": "Runner image reference for arm64 jobs."
+        "description": "Runner image reference for arm64 jobs. Empty with runnerImageBuild = the built gallery image."
+      }
+    },
+    "runnerImageBuilder": {
+      "type": "string",
+      "metadata": {
+        "description": "spotlane-image-builder container image that builds the runner images, e.g. ghcr.io/spotlane/spotlane-image-builder@sha256:<digest>."
+      }
+    },
+    "runnerImageBuild": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Build runner images in this subscription (Compute Gallery + scheduled Container Apps job). false: set runnerImageX64 and/or runnerImageArm64."
+      }
+    },
+    "runnerImageBuildOnDeploy": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Start the image build job during deployment when runnerImageBuilder or the image list changes (deployment script, needs Microsoft.ContainerInstance). false: start it manually."
+      }
+    },
+    "runnerImageBuildSchedule": {
+      "type": "string",
+      "defaultValue": "0 3 * * 0",
+      "metadata": {
+        "description": "Cron expression (UTC) for the scheduled rebuild."
+      }
+    },
+    "runnerImageKeep": {
+      "type": "int",
+      "defaultValue": 3,
+      "minValue": 1,
+      "maxValue": 20,
+      "metadata": {
+        "description": "Gallery image versions kept per image; older ones are deleted after each build."
+      }
+    },
+    "runnerImageBuildImages": {
+      "type": "array",
+      "defaultValue": [
+        "ubuntu24-full-x64",
+        "ubuntu24-full-arm64"
+      ],
+      "allowedValues": [
+        "ubuntu24-full-x64",
+        "ubuntu24-full-arm64"
+      ],
+      "minLength": 1,
+      "metadata": {
+        "description": "Runner images to build."
+      }
+    },
+    "runnerImageResourceGroupName": {
+      "type": "string",
+      "defaultValue": "[format('{0}-images', parameters('prefix'))]",
+      "metadata": {
+        "description": "Resource group of the Compute Gallery with the built runner images."
+      }
+    },
+    "runnerImageBuildResourceGroupName": {
+      "type": "string",
+      "defaultValue": "[format('{0}-image-build', parameters('prefix'))]",
+      "metadata": {
+        "description": "Resource group the image builder creates its temporary build VMs in. Use it for nothing else: the builder is Contributor on it."
       }
     },
     "runnerOsDiskType": {
@@ -359,7 +424,14 @@
     }
   },
   "variables": {
-    "suffix": "[take(uniqueString(subscription().id, parameters('controlPlaneResourceGroupName')), 8)]"
+    "suffix": "[take(uniqueString(subscription().id, parameters('controlPlaneResourceGroupName')), 8)]",
+    "galleryName": "[format('{0}_images', replace(parameters('prefix'), '-', '_'))]",
+    "imageBuildJobName": "[format('{0}-image-build', parameters('prefix'))]",
+    "builtImages": "[if(parameters('runnerImageBuild'), parameters('runnerImageBuildImages'), createArray())]",
+    "galleryImageIds": "[toObject(variables('builtImages'), lambda('img', lambdaVariables('img')), lambda('img', format('{0}/resourceGroups/{1}/providers/Microsoft.Compute/galleries/{2}/images/{3}', subscription().id, parameters('runnerImageResourceGroupName'), variables('galleryName'), lambdaVariables('img'))))]",
+    "runnerImageX64Ref": "[if(empty(parameters('runnerImageX64')), coalesce(tryGet(variables('galleryImageIds'), 'ubuntu24-full-x64'), ''), parameters('runnerImageX64'))]",
+    "runnerImageArm64Ref": "[if(empty(parameters('runnerImageArm64')), coalesce(tryGet(variables('galleryImageIds'), 'ubuntu24-full-arm64'), ''), parameters('runnerImageArm64'))]",
+    "runnerImageRefs": "[if(and(empty(variables('runnerImageX64Ref')), empty(variables('runnerImageArm64Ref'))), fail('No runner image: set runnerImageX64 and/or runnerImageArm64, or set runnerImageBuild=true.'), createObject('x64', variables('runnerImageX64Ref'), 'arm64', variables('runnerImageArm64Ref')))]"
   },
   "resources": [
     {
@@ -372,6 +444,20 @@
       "type": "Microsoft.Resources/resourceGroups",
       "apiVersion": "2024-03-01",
       "name": "[parameters('runnerResourceGroupName')]",
+      "location": "[parameters('runnerLocation')]"
+    },
+    {
+      "condition": "[parameters('runnerImageBuild')]",
+      "type": "Microsoft.Resources/resourceGroups",
+      "apiVersion": "2024-03-01",
+      "name": "[parameters('runnerImageResourceGroupName')]",
+      "location": "[parameters('runnerLocation')]"
+    },
+    {
+      "condition": "[parameters('runnerImageBuild')]",
+      "type": "Microsoft.Resources/resourceGroups",
+      "apiVersion": "2024-03-01",
+      "name": "[parameters('runnerImageBuildResourceGroupName')]",
       "location": "[parameters('runnerLocation')]"
     },
     {
@@ -697,10 +783,10 @@
             "value": "[parameters('runnerSshPublicKey')]"
           },
           "runnerImageX64": {
-            "value": "[parameters('runnerImageX64')]"
+            "value": "[variables('runnerImageRefs').x64]"
           },
           "runnerImageArm64": {
-            "value": "[parameters('runnerImageArm64')]"
+            "value": "[variables('runnerImageRefs').arm64]"
           },
           "runnerOsDiskType": {
             "value": "[parameters('runnerOsDiskType')]"
@@ -728,7 +814,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.49.2.45890",
-              "templateHash": "16480226519059888936"
+              "templateHash": "2090187194340503860"
             }
           },
           "parameters": {
@@ -1629,6 +1715,10 @@
             "containerAppName": {
               "type": "string",
               "value": "[variables('names').app]"
+            },
+            "environmentId": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.App/managedEnvironments', variables('names').environment)]"
             }
           }
         }
@@ -1732,6 +1822,540 @@
         "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('controlPlaneResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-control-plane')]",
         "[subscriptionResourceId('Microsoft.Resources/resourceGroups', parameters('runnerResourceGroupName'))]"
       ]
+    },
+    {
+      "condition": "[parameters('runnerImageBuild')]",
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "spotlane-images",
+      "resourceGroup": "[parameters('runnerImageResourceGroupName')]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('runnerLocation')]"
+          },
+          "prefix": {
+            "value": "[parameters('prefix')]"
+          },
+          "galleryName": {
+            "value": "[variables('galleryName')]"
+          },
+          "images": {
+            "value": "[variables('builtImages')]"
+          },
+          "serverPrincipalId": {
+            "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('controlPlaneResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-control-plane'), '2025-04-01').outputs.serverPrincipalId.value]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "3461410064575523166"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string"
+            },
+            "prefix": {
+              "type": "string"
+            },
+            "galleryName": {
+              "type": "string"
+            },
+            "images": {
+              "type": "array"
+            },
+            "serverPrincipalId": {
+              "type": "string"
+            }
+          },
+          "variables": {
+            "architectures": {
+              "ubuntu24-full-x64": "x64",
+              "ubuntu24-full-arm64": "Arm64"
+            },
+            "roles": {
+              "galleryArtifactsPublisher": "85a2d0d9-2eba-4c9c-b355-11c2cc0788ab",
+              "reader": "acdd72a7-3385-48ef-bd42-f606fba81ae7"
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+              "apiVersion": "2023-01-31",
+              "name": "[format('{0}-image-builder-id', parameters('prefix'))]",
+              "location": "[parameters('location')]"
+            },
+            {
+              "type": "Microsoft.Compute/galleries",
+              "apiVersion": "2023-07-03",
+              "name": "[parameters('galleryName')]",
+              "location": "[parameters('location')]",
+              "properties": {
+                "description": "Spotlane runner images built in this subscription."
+              }
+            },
+            {
+              "copy": {
+                "name": "definitions",
+                "count": "[length(parameters('images'))]"
+              },
+              "type": "Microsoft.Compute/galleries/images",
+              "apiVersion": "2023-07-03",
+              "name": "[format('{0}/{1}', parameters('galleryName'), parameters('images')[copyIndex()])]",
+              "location": "[parameters('location')]",
+              "properties": {
+                "osType": "Linux",
+                "osState": "Generalized",
+                "hyperVGeneration": "V2",
+                "architecture": "[variables('architectures')[parameters('images')[copyIndex()]]]",
+                "identifier": {
+                  "publisher": "spotlane",
+                  "offer": "spotlane-runner",
+                  "sku": "[parameters('images')[copyIndex()]]"
+                },
+                "description": "[format('Spotlane runner image {0}.', parameters('images')[copyIndex()])]"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Compute/galleries', parameters('galleryName'))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Compute/galleries', parameters('galleryName'))]",
+              "name": "[guid(resourceId('Microsoft.Compute/galleries', parameters('galleryName')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-image-builder-id', parameters('prefix'))), variables('roles').galleryArtifactsPublisher)]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('roles').galleryArtifactsPublisher)]",
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-image-builder-id', parameters('prefix'))), '2023-01-31').principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-image-builder-id', parameters('prefix')))]",
+                "[resourceId('Microsoft.Compute/galleries', parameters('galleryName'))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Compute/galleries', parameters('galleryName'))]",
+              "name": "[guid(resourceId('Microsoft.Compute/galleries', parameters('galleryName')), parameters('serverPrincipalId'), variables('roles').reader)]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('roles').reader)]",
+                "principalId": "[parameters('serverPrincipalId')]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Compute/galleries', parameters('galleryName'))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "builderIdentityId": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-image-builder-id', parameters('prefix')))]"
+            },
+            "builderClientId": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-image-builder-id', parameters('prefix'))), '2023-01-31').clientId]"
+            },
+            "builderPrincipalId": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-image-builder-id', parameters('prefix'))), '2023-01-31').principalId]"
+            },
+            "galleryName": {
+              "type": "string",
+              "value": "[parameters('galleryName')]"
+            },
+            "imageIds": {
+              "type": "object",
+              "value": "[toObject(parameters('images'), lambda('img', lambdaVariables('img')), lambda('img', resourceId('Microsoft.Compute/galleries/images', parameters('galleryName'), lambdaVariables('img'))))]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('controlPlaneResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-control-plane')]",
+        "[subscriptionResourceId('Microsoft.Resources/resourceGroups', parameters('runnerImageResourceGroupName'))]"
+      ]
+    },
+    {
+      "condition": "[parameters('runnerImageBuild')]",
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "spotlane-image-build-rbac",
+      "resourceGroup": "[parameters('runnerImageBuildResourceGroupName')]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "principalId": {
+            "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('runnerImageResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-images'), '2025-04-01').outputs.builderPrincipalId.value]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "9000746058999401295"
+            }
+          },
+          "parameters": {
+            "principalId": {
+              "type": "string",
+              "metadata": {
+                "description": "Principal id of the image builder managed identity."
+              }
+            }
+          },
+          "variables": {
+            "contributor": "b24988ac-6180-42a0-ab88-20f7382dd24c"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "name": "[guid(resourceGroup().id, parameters('principalId'), variables('contributor'))]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('contributor'))]",
+                "principalId": "[parameters('principalId')]",
+                "principalType": "ServicePrincipal"
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[subscriptionResourceId('Microsoft.Resources/resourceGroups', parameters('runnerImageBuildResourceGroupName'))]",
+        "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('runnerImageResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-images')]"
+      ]
+    },
+    {
+      "condition": "[parameters('runnerImageBuild')]",
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "spotlane-image-builder",
+      "resourceGroup": "[parameters('controlPlaneResourceGroupName')]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "prefix": {
+            "value": "[parameters('prefix')]"
+          },
+          "suffix": {
+            "value": "[variables('suffix')]"
+          },
+          "jobName": {
+            "value": "[variables('imageBuildJobName')]"
+          },
+          "environmentId": {
+            "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('controlPlaneResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-control-plane'), '2025-04-01').outputs.environmentId.value]"
+          },
+          "builderImage": {
+            "value": "[parameters('runnerImageBuilder')]"
+          },
+          "builderIdentityId": {
+            "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('runnerImageResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-images'), '2025-04-01').outputs.builderIdentityId.value]"
+          },
+          "builderClientId": {
+            "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('runnerImageResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-images'), '2025-04-01').outputs.builderClientId.value]"
+          },
+          "images": {
+            "value": "[variables('builtImages')]"
+          },
+          "keep": {
+            "value": "[parameters('runnerImageKeep')]"
+          },
+          "schedule": {
+            "value": "[parameters('runnerImageBuildSchedule')]"
+          },
+          "buildLocation": {
+            "value": "[parameters('runnerLocation')]"
+          },
+          "buildResourceGroupName": {
+            "value": "[parameters('runnerImageBuildResourceGroupName')]"
+          },
+          "galleryResourceGroupName": {
+            "value": "[parameters('runnerImageResourceGroupName')]"
+          },
+          "galleryName": {
+            "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('runnerImageResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-images'), '2025-04-01').outputs.galleryName.value]"
+          },
+          "startOnDeploy": {
+            "value": "[parameters('runnerImageBuildOnDeploy')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "952644920532440629"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string"
+            },
+            "prefix": {
+              "type": "string"
+            },
+            "suffix": {
+              "type": "string"
+            },
+            "jobName": {
+              "type": "string"
+            },
+            "environmentId": {
+              "type": "string"
+            },
+            "builderImage": {
+              "type": "string"
+            },
+            "builderIdentityId": {
+              "type": "string"
+            },
+            "builderClientId": {
+              "type": "string"
+            },
+            "images": {
+              "type": "array"
+            },
+            "keep": {
+              "type": "int"
+            },
+            "schedule": {
+              "type": "string"
+            },
+            "buildLocation": {
+              "type": "string"
+            },
+            "buildResourceGroupName": {
+              "type": "string"
+            },
+            "galleryResourceGroupName": {
+              "type": "string"
+            },
+            "galleryName": {
+              "type": "string"
+            },
+            "startOnDeploy": {
+              "type": "bool"
+            }
+          },
+          "variables": {
+            "startScript": "set -euo pipefail\naz config set extension.use_dynamic_install=yes_without_prompt --only-show-errors\nfor attempt in 1 2 3 4 5 6 7 8 9 10; do\n  if az containerapp job start --name \"$JOB_NAME\" --resource-group \"$JOB_RESOURCE_GROUP\" --only-show-errors --output none; then\n    echo \"started $JOB_NAME with $BUILDER_IMAGE for $SPOTLANE_IMAGES\"\n    exit 0\n  fi\n  echo \"start of $JOB_NAME failed (attempt $attempt), retrying in 30s\" >&2\n  sleep 30\ndone\necho \"could not start $JOB_NAME; run: az containerapp job start -n $JOB_NAME -g $JOB_RESOURCE_GROUP\" >&2\nexit 1\n"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.App/jobs",
+              "apiVersion": "2025-01-01",
+              "name": "[parameters('jobName')]",
+              "location": "[parameters('location')]",
+              "identity": {
+                "type": "UserAssigned",
+                "userAssignedIdentities": {
+                  "[format('{0}', parameters('builderIdentityId'))]": {}
+                }
+              },
+              "properties": {
+                "environmentId": "[parameters('environmentId')]",
+                "workloadProfileName": "Consumption",
+                "configuration": {
+                  "triggerType": "Schedule",
+                  "scheduleTriggerConfig": {
+                    "cronExpression": "[parameters('schedule')]",
+                    "parallelism": 1,
+                    "replicaCompletionCount": 1
+                  },
+                  "replicaTimeout": 14400,
+                  "replicaRetryLimit": 0
+                },
+                "template": {
+                  "containers": [
+                    {
+                      "name": "image-builder",
+                      "image": "[parameters('builderImage')]",
+                      "env": [
+                        {
+                          "name": "SPOTLANE_CLOUD",
+                          "value": "azure"
+                        },
+                        {
+                          "name": "SPOTLANE_IMAGES",
+                          "value": "[join(parameters('images'), ' ')]"
+                        },
+                        {
+                          "name": "SPOTLANE_KEEP",
+                          "value": "[string(parameters('keep'))]"
+                        },
+                        {
+                          "name": "AZURE_CLIENT_ID",
+                          "value": "[parameters('builderClientId')]"
+                        },
+                        {
+                          "name": "PKR_VAR_azure_subscription_id",
+                          "value": "[subscription().subscriptionId]"
+                        },
+                        {
+                          "name": "PKR_VAR_azure_location",
+                          "value": "[parameters('buildLocation')]"
+                        },
+                        {
+                          "name": "PKR_VAR_azure_build_resource_group",
+                          "value": "[parameters('buildResourceGroupName')]"
+                        },
+                        {
+                          "name": "PKR_VAR_azure_gallery_resource_group",
+                          "value": "[parameters('galleryResourceGroupName')]"
+                        },
+                        {
+                          "name": "PKR_VAR_azure_gallery_name",
+                          "value": "[parameters('galleryName')]"
+                        }
+                      ],
+                      "resources": {
+                        "cpu": "[json('1.0')]",
+                        "memory": "2Gi"
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "condition": "[parameters('startOnDeploy')]",
+              "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+              "apiVersion": "2023-01-31",
+              "name": "[format('{0}-image-start-id', parameters('prefix'))]",
+              "location": "[parameters('location')]"
+            },
+            {
+              "condition": "[parameters('startOnDeploy')]",
+              "type": "Microsoft.Authorization/roleDefinitions",
+              "apiVersion": "2022-04-01",
+              "name": "[guid(resourceGroup().id, 'spotlane-image-build-starter')]",
+              "properties": {
+                "roleName": "[format('Spotlane image build starter ({0}-{1})', resourceGroup().name, parameters('suffix'))]",
+                "description": "Reads and starts the Spotlane runner image build job.",
+                "type": "CustomRole",
+                "assignableScopes": [
+                  "[resourceGroup().id]"
+                ],
+                "permissions": [
+                  {
+                    "actions": [
+                      "Microsoft.App/jobs/read",
+                      "Microsoft.App/jobs/start/action"
+                    ],
+                    "notActions": [],
+                    "dataActions": [],
+                    "notDataActions": []
+                  }
+                ]
+              }
+            },
+            {
+              "condition": "[parameters('startOnDeploy')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.App/jobs', parameters('jobName'))]",
+              "name": "[guid(resourceId('Microsoft.App/jobs', parameters('jobName')), format('{0}-image-start-id', parameters('prefix')), 'spotlane-image-build-starter')]",
+              "properties": {
+                "roleDefinitionId": "[resourceId('Microsoft.Authorization/roleDefinitions', guid(resourceGroup().id, 'spotlane-image-build-starter'))]",
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-image-start-id', parameters('prefix'))), '2023-01-31').principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.App/jobs', parameters('jobName'))]",
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-image-start-id', parameters('prefix')))]",
+                "[resourceId('Microsoft.Authorization/roleDefinitions', guid(resourceGroup().id, 'spotlane-image-build-starter'))]"
+              ]
+            },
+            {
+              "condition": "[parameters('startOnDeploy')]",
+              "type": "Microsoft.Resources/deploymentScripts",
+              "apiVersion": "2023-08-01",
+              "name": "[format('{0}-image-build-start', parameters('prefix'))]",
+              "location": "[parameters('location')]",
+              "kind": "AzureCLI",
+              "identity": {
+                "type": "UserAssigned",
+                "userAssignedIdentities": {
+                  "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-image-start-id', parameters('prefix'))))]": {}
+                }
+              },
+              "properties": {
+                "azCliVersion": "2.89.1",
+                "forceUpdateTag": "[parameters('builderImage')]",
+                "retentionInterval": "P26D",
+                "cleanupPreference": "OnSuccess",
+                "timeout": "PT15M",
+                "scriptContent": "[variables('startScript')]",
+                "environmentVariables": [
+                  {
+                    "name": "JOB_NAME",
+                    "value": "[parameters('jobName')]"
+                  },
+                  {
+                    "name": "JOB_RESOURCE_GROUP",
+                    "value": "[resourceGroup().name]"
+                  },
+                  {
+                    "name": "BUILDER_IMAGE",
+                    "value": "[parameters('builderImage')]"
+                  },
+                  {
+                    "name": "SPOTLANE_IMAGES",
+                    "value": "[join(parameters('images'), ' ')]"
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.App/jobs', parameters('jobName'))]",
+                "[extensionResourceId(resourceId('Microsoft.App/jobs', parameters('jobName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.App/jobs', parameters('jobName')), format('{0}-image-start-id', parameters('prefix')), 'spotlane-image-build-starter'))]",
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-image-start-id', parameters('prefix')))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "jobName": {
+              "type": "string",
+              "value": "[parameters('jobName')]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('controlPlaneResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-control-plane')]",
+        "[subscriptionResourceId('Microsoft.Resources/resourceGroups', parameters('controlPlaneResourceGroupName'))]",
+        "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('runnerImageBuildResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-image-build-rbac')]",
+        "[subscriptionResourceId('Microsoft.Resources/resourceGroups', parameters('runnerImageBuildResourceGroupName'))]",
+        "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('runnerImageResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-images')]",
+        "[subscriptionResourceId('Microsoft.Resources/resourceGroups', parameters('runnerImageResourceGroupName'))]"
+      ]
     }
   ],
   "outputs": {
@@ -1770,6 +2394,22 @@
     "serverIdentityPrincipalId": {
       "type": "string",
       "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('controlPlaneResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-control-plane'), '2025-04-01').outputs.serverPrincipalId.value]"
+    },
+    "runnerImageBuildJobName": {
+      "type": "string",
+      "value": "[if(parameters('runnerImageBuild'), reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('controlPlaneResourceGroupName')), 'Microsoft.Resources/deployments', 'spotlane-image-builder'), '2025-04-01').outputs.jobName.value, '')]"
+    },
+    "runnerImageBuildCommand": {
+      "type": "string",
+      "value": "[if(parameters('runnerImageBuild'), format('az containerapp job start -n {0} -g {1}', variables('imageBuildJobName'), parameters('controlPlaneResourceGroupName')), '')]"
+    },
+    "runnerImageGalleryImageIds": {
+      "type": "object",
+      "value": "[variables('galleryImageIds')]"
+    },
+    "runnerImageResourceGroup": {
+      "type": "string",
+      "value": "[if(parameters('runnerImageBuild'), parameters('runnerImageResourceGroupName'), '')]"
     }
   }
 }

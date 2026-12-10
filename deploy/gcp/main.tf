@@ -20,6 +20,7 @@ locals {
     ],
     var.artifact_registry_mirror ? ["artifactregistry.googleapis.com"] : [],
     local.cmek ? ["cloudkms.googleapis.com"] : [],
+    local.image_build && var.runner_image_build_os_login ? ["oslogin.googleapis.com"] : [],
   ))
 
   shared_vpc     = length(var.runner_subnetworks) > 0
@@ -27,6 +28,10 @@ locals {
   runner_subnetworks = local.shared_vpc ? {
     for r, s in var.runner_subnetworks : r => trimprefix(s, "https://www.googleapis.com/compute/v1/")
   } : { for r, s in google_compute_subnetwork.runners : r => s.id }
+
+  nat_regions = local.shared_vpc ? {} : (
+    var.runner_nat ? var.runner_regions : (local.image_build ? { for r, c in var.runner_regions : r => c if r == local.build_region } : {})
+  )
 
   nat_manual = var.runner_nat && length(var.runner_nat_addresses) > 0
   nat_address_ids = local.nat_manual ? {
@@ -154,7 +159,7 @@ locals {
         gcpProjectIDs = [var.project_id]
       }
       auth   = local.auth_cfg
-      images = { for n, ref in var.runner_images : n => { gcp = ref } }
+      images = { for n, ref in local.runner_images : n => { gcp = ref } }
     },
     length(local.scheduler_cfg) == 0 ? {} : { scheduler = local.scheduler_cfg },
   )
@@ -201,6 +206,26 @@ resource "terraform_data" "options_check" {
     precondition {
       condition     = !var.artifact_registry_mirror || startswith(var.image, local.ghcr_prefix)
       error_message = "artifact_registry_mirror proxies ghcr.io only; image must start with ghcr.io/."
+    }
+    precondition {
+      condition     = var.runner_image_build || length(var.runner_images) > 0
+      error_message = "With runner_image_build = false, set runner_images to the Compute Engine images runners boot from."
+    }
+    precondition {
+      condition     = !var.runner_image_build || var.runner_image_builder != ""
+      error_message = "runner_image_build needs runner_image_builder, the spotlane-image-builder image pinned by digest. Release bundles set it; from a source checkout set it or turn runner_image_build off."
+    }
+    precondition {
+      condition     = !local.image_build || !var.artifact_registry_mirror || startswith(var.runner_image_builder, local.ghcr_prefix)
+      error_message = "artifact_registry_mirror proxies ghcr.io only; runner_image_builder must start with ghcr.io/."
+    }
+    precondition {
+      condition     = !local.image_build || contains(local.runner_regions, local.build_region)
+      error_message = "runner_image_build_zone must be in a runner region: the build job reaches the build VMs through that region's runner subnetwork."
+    }
+    precondition {
+      condition     = !local.image_build || var.kms_key == null || local.build_region == var.region
+      error_message = "With kms_key the image builder job must run in region, where the key is: make region a runner region and leave runner_image_build_zone unset or in region."
     }
     precondition {
       condition     = var.kms_key == null || length(local.secret_cmek_locations) == length(local.secret_locations) || var.secret_automatic_replication

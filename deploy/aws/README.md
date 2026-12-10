@@ -2,7 +2,8 @@
 
 `template.yaml` is a plain CloudFormation template that deploys the Spotlane control plane into
 your AWS account, in one Region. Everything is pay-per-use, so an idle install costs almost nothing
-(see [Cost](#cost)). Runner VMs are launched by the control plane, one per CI job, spot first.
+(see [Cost](#cost)). Runner VMs are launched by the control plane, one per CI job, spot first. The
+runner AMIs are built in your account by the stack itself (see [Runner images](#runner-images)).
 
 ```
 CI webhook ──▶ Function URL ──▶ Lambda (spotlane-server + Lambda Web Adapter) ──▶ DynamoDB, S3, Secrets Manager
@@ -16,7 +17,8 @@ agent on VM ─▶ Function URL ─┘        ▲   ▲                  │
 |---|---|
 | `AWS::Lambda::Function` | arm64, container image from the stack's ECR repository by digest (or `ServerImageUri`), 60 s timeout, not in a VPC (no NAT needed). |
 | `AWS::ECR::Repository` | Private copy of the server image (see [Server image](#server-image)): immutable tags, scan on push, AES256, keeps the last 5 images, deleted with its images on stack deletion. Not created with `ServerImageUri`. |
-| `AWS::CodeBuild::Project` + `Custom::ServerImageCopy` | Copy `ServerSourceImage` into the repository with `crane` and return the copied digest. A small inline Python Lambda (`python3.13`) runs the build for CloudFormation. Not created with `ServerImageUri`. |
+| `AWS::CodeBuild::Project` + `Custom::ServerImageCopy` | Copy `ServerSourceImage` (and `RunnerImageBuilderSourceImage`) into the stack's repositories with `crane` and return the copied digest. A small inline Python Lambda (`python3.13`) runs the build for CloudFormation. Not created with `ServerImageUri` and `RunnerImageBuild=false`. |
+| Runner image build (`RunnerImageBuild=true`) | A second ECR repository with the image builder, a CodeBuild project that runs Packer, `Custom::RunnerImageBuild` (starts a build on create and on every builder image change) and a weekly `AWS::Scheduler::Schedule`. See [Runner images](#runner-images). |
 | `AWS::Lambda::Url` | `AuthType: NONE`, buffered. Webhooks and agents call it. |
 | `AWS::DynamoDB::Table` | Exactly `CreateTableInput` from the server (on-demand, `pk`/`sk`, GSIs `byOrgState`, `byState` and `byJobHistory`, projection `ALL`), plus TTL on `expiresAt` (the server's `TimeToLiveInput`; ephemeral entries and hourly spend buckets carry it in Unix seconds and DynamoDB deletes them after expiry, without consuming write capacity; spend buckets expire `platform.SpendRetention`, 400 days, after their hour). Retained on delete. |
 | `AWS::SQS::Queue` ×2 | Standard queue, `DelaySeconds=0`, visibility 360 s, redrive to a DLQ after 5 receives, SSE-SQS. |
@@ -26,7 +28,7 @@ agent on VM ─▶ Function URL ─┘        ▲   ▲                  │
 | `AWS::SecretsManager::Secret` | `token-key`, `internal-key`, `auth/admin-token` and `auth/session-keys` generated at deploy time (64 letters and digits). Empty placeholders for the CI provider's secrets and, for a confidential OIDC client, `auth/oidc-client-secret`. |
 | `AWS::SSM::Parameter` | `/<stack>/server.yaml`, the server config (no secrets in it). |
 | VPC (optional) | When `ExistingSubnetMap` is empty: one VPC, 2 or 3 public subnets (one per AZ, public IPv4 on launch), an internet gateway, an egress-only security group. No NAT gateway. |
-| IAM | Lambda execution role (least privilege, below), runner role + instance profile with no permissions, scheduler role (`lambda:InvokeFunction` on the function only), image copy roles (CodeBuild push to the stack's repository only; custom resource runs that one build project). |
+| IAM | Lambda execution role (least privilege, below), runner role + instance profile with no permissions, scheduler role (`lambda:InvokeFunction` on the function only), image copy roles (CodeBuild push to the stack's repositories only; custom resource runs that one build project and starts the runner image build), runner image build role (EC2 actions limited to resources tagged `spotlane-builder=installer`, SSM writes under the image path) and its scheduler role. |
 
 ## Why plain CloudFormation and not SAM
 
@@ -43,9 +45,13 @@ The template only needs `CAPABILITY_IAM` (no named IAM resources).
    own private ECR repository (see [Server image](#server-image)). The template on `main` has no
    pin; pass `ServerSourceImage` yourself. To use an image you already keep in private ECR in this
    Region, pass `ServerImageUri` instead and no copy happens.
-2. **Runner image.** An AMI (or an SSM parameter that resolves to one) with `/usr/local/bin/spotlane`
-   installed. SSM parameters must live under `RunnerImageParameterPrefix` (default `/spotlane/`) or
-   be public `/aws/service/...` parameters; the control plane role can resolve only those.
+2. **Runner image.** Nothing to do by default: the stack builds the runner AMIs in your account and
+   points the control plane at them (see [Runner images](#runner-images)). The release's
+   `template.yaml` pins `RunnerImageBuilderSourceImage`; with the template from `main`, pass it
+   yourself. To bring your own AMI instead, pass `RunnerImageArm64` (and `RunnerImageX64`): an AMI ID
+   or an SSM parameter that resolves to one, with `/usr/local/bin/spotlane` installed. SSM parameters
+   must live under `RunnerImageParameterPrefix` (default `/spotlane/`) or be public
+   `/aws/service/...` parameters; the control plane role can resolve only those.
 3. **Spot service-linked role.** EC2 creates `AWSServiceRoleForEC2Spot` automatically only for
    console launches; for API launches it must already exist
    ([docs](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/service-linked-roles-spot-instance-requests.html)).
@@ -62,20 +68,22 @@ Host `template.yaml` in S3 and use a CloudFormation quick-create link
 ([format](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-create-stacks-quick-create-links.html)):
 
 ```
-https://<region>.console.aws.amazon.com/cloudformation/home?region=<region>#/stacks/create/review?templateURL=<url-encoded https://<bucket>.s3.<region>.amazonaws.com/spotlane/aws/template.yaml>&stackName=spotlane&param_CIProvider=github&param_GitHubAppId=<id>&param_RunnerImageArm64=<ami or ssm name>
+https://<region>.console.aws.amazon.com/cloudformation/home?region=<region>#/stacks/create/review?templateURL=<url-encoded https://<bucket>.s3.<region>.amazonaws.com/spotlane/aws/template.yaml>&stackName=spotlane&param_CIProvider=github&param_GitHubAppId=<id>
 ```
 
 Parameters given as `param_<Name>` prefill the form; the user still acknowledges `CAPABILITY_IAM`.
-CLI equivalent:
+CLI equivalent (the template is larger than the 51,200-byte limit for an inline template body, so
+`deploy` must upload it to an S3 bucket you own in the same Region):
 
 ```sh
 aws cloudformation deploy --stack-name spotlane --template-file template.yaml --capabilities CAPABILITY_IAM \
-  --parameter-overrides CIProvider=github GitHubAppId=123456 \
-    RunnerImageArm64=/spotlane/images/ubuntu24-full-arm64
+  --s3-bucket <bucket in this Region> \
+  --parameter-overrides CIProvider=github GitHubAppId=123456
 ```
 
 With the template from `main`, add
-`ServerSourceImage=ghcr.io/spotlane/spotlane-server@sha256:<digest of the release's -aws image>`.
+`ServerSourceImage=ghcr.io/spotlane/spotlane-server@sha256:<digest of the release's -aws image>` and
+`RunnerImageBuilderSourceImage=ghcr.io/spotlane/spotlane-image-builder@sha256:<digest>`.
 
 ## Parameters
 
@@ -86,9 +94,14 @@ With the template from `main`, add
 | `CIProvider` | `github` | `github`, `gitlab` or `buildkite`. Decides the `ci:` block and which secret placeholders exist. |
 | `GitHubAppId` | `0` | GitHub App ID. |
 | `GitLabBaseUrl` | `https://gitlab.com` | GitLab instance URL. |
-| `RunnerImageArm64` | — | `ami-…`, `resolve:ssm:…` or an SSM parameter name. Becomes image `ubuntu24-full-arm64`. |
-| `RunnerImageX64` | empty | Same for x64 (`ubuntu24-full-x64`); empty means x64 jobs fail with "no image". |
-| `RunnerImageParameterPrefix` | `/spotlane/` | SSM path the control plane may resolve images from. |
+| `RunnerImageArm64` | empty | `ami-…`, `resolve:ssm:…` or an SSM parameter name. Becomes image `ubuntu24-full-arm64`. Empty uses the built image `<RunnerImageParameterPrefix>images/ubuntu24-full-arm64`; required with `RunnerImageBuild=false`. |
+| `RunnerImageX64` | empty | Same for x64 (`ubuntu24-full-x64`). Empty uses the built image; with `RunnerImageBuild=false`, empty means x64 jobs fail with "no image". |
+| `RunnerImageParameterPrefix` | `/spotlane/` | SSM path the control plane may resolve images from. The build publishes under `<prefix>images/`, so end the prefix with `/`. |
+| `RunnerImageBuild` | `true` | Build the runner AMIs in this account (see [Runner images](#runner-images)). `false` creates none of the build resources and requires `RunnerImageArm64`. |
+| `RunnerImageBuilderSourceImage` | release's image (none on `main`) | Image builder container to copy, by digest, linux/amd64 or an index containing it. |
+| `RunnerImageBuildSchedule` | `cron(0 3 ? * SUN *)` | EventBridge Scheduler expression (UTC) for the periodic rebuild; empty disables it. |
+| `RunnerImageKeep` | `3` | AMIs kept per image; older ones built by this stack are deregistered and their snapshots deleted. |
+| `RunnerImageBuildSubnetId` | empty | Subnet for the temporary build VM. Empty uses the first created subnet; required with `ExistingSubnetMap`. |
 | `PricingRegion` | `us-east-1` | Price List Query API endpoint (`us-east-1`, `eu-central-1`, `ap-south-1`). |
 | `CreateSpotServiceLinkedRole` | `false` | See "Before you deploy". |
 | `ExistingSubnetMap` | empty | `az=subnet-id` pairs, comma separated, for example `eu-west-1a=subnet-0abc,eu-west-1b=subnet-0def`. Empty creates the VPC. Subnets must give instances a route to the internet (public IP + IGW, or NAT). |
@@ -176,6 +189,62 @@ ServerFunction ImageUri = <stack repo URI>@D
   roles are not created and the function uses `ServerImageUri` as given (air-gapped accounts, a
   private mirror, or your own build). For images from another account the repository policy must
   allow this account, as Lambda requires for cross-account images.
+
+## Runner images
+
+The stack builds the runner AMIs in your own account; Spotlane hosts no AMIs. With the defaults
+(`RunnerImageBuild=true`, `RunnerImageArm64` and `RunnerImageX64` empty) the control plane uses the
+parameters `<RunnerImageParameterPrefix>images/ubuntu24-full-arm64` and `.../ubuntu24-full-x64`
+(`/spotlane/images/...` by default). Explicit `RunnerImageArm64`/`RunnerImageX64` values always win.
+
+```
+RunnerImageBuilderSourceImage (ghcr.io/...spotlane-image-builder@sha256:B)
+  └─▶ Custom::ServerImageCopy (same function and copy project as the server image, linux/amd64)
+        └─▶ ECR <builder repo>@D ─▶ CodeBuild project <stack>-runner-images (image <builder repo>@D)
+Custom::RunnerImageBuild (stack create, builder digest or parameter path change) ─┐
+EventBridge Scheduler (RunnerImageBuildSchedule, weekly)                          ├─▶ codebuild:StartBuild
+aws codebuild start-build --project-name <stack>-runner-images (manual)           ─┘
+  /opt/spotlane/run.sh: packer build x64 + arm64 in parallel ─▶ AMIs tagged spotlane-builder=installer
+    ─▶ ssm:PutParameter <prefix>images/<image> (String, aws:ec2:image) ─▶ prune to RunnerImageKeep
+```
+
+- **When it builds.** On stack create; on every update that changes the builder image (each release
+  pins a new one, so every upgrade rebuilds) or the parameter path; weekly on
+  `RunnerImageBuildSchedule` to pick up Ubuntu security updates; and on demand with the
+  `RunnerImageRebuildCommand` output:
+  `aws codebuild start-build --region <region> --project-name <stack>-runner-images`.
+  Follow it in the CodeBuild console or in the log group `/aws/codebuild/<stack>-runner-images`.
+- **The stack does not wait for the build.** `Custom::RunnerImageBuild` calls `StartBuild` and
+  reports success right away (Delete always succeeds and leaves a running build alone). A build takes
+  roughly 30 to 60 minutes; until the first one publishes its parameters, jobs on a fresh install
+  cannot start a runner. A failed build leaves the previous parameters in place, so runners keep
+  using the last good AMIs.
+- **Build environment.** CodeBuild `LINUX_CONTAINER` / `BUILD_GENERAL1_SMALL` running the copied
+  builder image (pulled with the service role), not privileged, not in a VPC, 240 min build timeout,
+  60 min queue timeout. Environment: `SPOTLANE_CLOUD=aws`,
+  `SPOTLANE_IMAGES="ubuntu24-full-x64 ubuntu24-full-arm64"`, `SPOTLANE_KEEP=<RunnerImageKeep>`,
+  `SPOTLANE_AWS_PARAMETER_PREFIX=<RunnerImageParameterPrefix>images`, `PKR_VAR_aws_region=<stack
+  Region>`, `PKR_VAR_aws_subnet_id=<build subnet>`. Packer uses the CodeBuild container credentials.
+- **Network requirement.** Packer launches one temporary instance per image (`c7i.large` and
+  `c7g.large`, 10 GiB gp3), opens SSH only from the CodeBuild build's public IP in a temporary
+  security group, and connects to the instance's public IP. The build subnet must therefore assign
+  public IPv4 addresses on launch and route `0.0.0.0/0` to an internet gateway. The subnets the
+  stack creates do; with `ExistingSubnetMap` (often private subnets behind NAT) a template rule
+  requires `RunnerImageBuildSubnetId`, a public subnet in this Region (it may be in another VPC).
+  Without such a subnet, set `RunnerImageBuild=false` and bring your own images.
+- **Retention.** Each build keeps the newest `RunnerImageKeep` AMIs per image that carry
+  `spotlane-builder=installer` and never deletes the AMI a parameter currently points at.
+- **Disabling.** `RunnerImageBuild=false` removes the builder repository, build project, trigger
+  and schedule (existing AMIs and parameters stay). Set `RunnerImageArm64` (required) and
+  optionally `RunnerImageX64` in the same update, for example to the parameter names the build
+  wrote, to keep using the last built AMIs. `RunnerImageBuildSchedule=""` keeps install and upgrade
+  builds but drops the weekly one.
+- **Limits.** The build role relies on Packer tagging the instance, volumes, network interface,
+  key pair, security group, AMI and snapshots when it creates them, which Packer skips in the AWS
+  China and GovCloud partitions (GovCloud: AMIs and snapshots only), so the build is not supported
+  there. If EBS encryption by default uses a customer managed key, grant the build role
+  `kms:CreateGrant`, `kms:Decrypt`, `kms:DescribeKey`, `kms:GenerateDataKeyWithoutPlainText` and
+  `kms:ReEncrypt*` on it.
 
 ## Authentication
 
@@ -426,17 +495,46 @@ version of an empty secret
 ([PutSecretValue](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_PutSecretValue.html)).
 The policy names secret ARNs (with their random six-character suffix) from `Ref`, not a wildcard.
 
-The image copy has two more roles, both created only without `ServerImageUri` (a unit test pins
-them too):
+The image copy has two more roles, created unless `ServerImageUri` is set and `RunnerImageBuild`
+is `false` (a unit test pins them too):
 
 | Role | Statement | Actions | Resource |
 |---|---|---|---|
 | CodeBuild | Logs | `logs:CreateLogStream`, `logs:PutLogEvents` | the build's log group |
 | CodeBuild | RegistryLogin | `ecr:GetAuthorizationToken` | `*` (the action has no resource-level permissions) |
-| CodeBuild | PushServerImage | `ecr:BatchCheckLayerAvailability`, `BatchGetImage`, `CompleteLayerUpload`, `GetDownloadUrlForLayer`, `InitiateLayerUpload`, `PutImage`, `UploadLayerPart` | the stack's repository |
+| CodeBuild | PushImages | `ecr:BatchCheckLayerAvailability`, `BatchGetImage`, `CompleteLayerUpload`, `GetDownloadUrlForLayer`, `InitiateLayerUpload`, `PutImage`, `UploadLayerPart` | the stack's server and builder repositories (those that exist) |
 | Custom resource | Logs | `logs:CreateLogStream`, `logs:PutLogEvents` | its log group |
 | Custom resource | RunBuild | `codebuild:StartBuild`, `BatchGetBuilds`, `StopBuild` | the image copy project |
-| Custom resource | ReadDigest | `ecr:DescribeImages` | the stack's repository |
+| Custom resource | ReadDigest | `ecr:DescribeImages` | the stack's server and builder repositories |
+| Custom resource | StartRunnerImageBuild | `codebuild:StartBuild` | `project/<stack>-runner-images` (with `RunnerImageBuild`) |
+
+The runner image build role (with `RunnerImageBuild`) follows the Packer amazon-ebs minimal policy,
+minus what this build never uses (volume attach, `CopyImage`, `RegisterImage`, `GetPasswordData`,
+snapshot sharing), and scopes every mutating EC2 action by the tag `spotlane-builder=installer`
+that `run.sh` passes to Packer (`run_tags`, AMI and snapshot tags):
+
+| Statement | Actions | Resource / condition |
+|---|---|---|
+| Logs | `logs:CreateLogStream`, `logs:PutLogEvents` | the build's log group |
+| RegistryLogin / PullBuilderImage | `ecr:GetAuthorizationToken` / `BatchCheckLayerAvailability`, `BatchGetImage`, `GetDownloadUrlForLayer` | `*` / the builder repository |
+| Discover | `ec2:Describe*` actions Packer calls (images, image attribute, instances, instance status, instance types and offerings, key pairs, Regions, security groups, snapshots, subnets, tags, volumes, VPCs) | `*` (no resource-level permissions) |
+| LaunchTaggedBuildInstance | `ec2:RunInstances` | instance, volume, network interface with `aws:RequestTag/spotlane-builder = installer` |
+| LaunchSupportingResources | `ec2:RunInstances` | images, subnets, security groups, key pairs in this Region |
+| CreateTemporaryAccess | `ec2:CreateKeyPair`, `CreateSecurityGroup` | key pairs, security groups with the request tag |
+| CreateSecurityGroupInVpc | `ec2:CreateSecurityGroup` | the stack's VPC; any VPC in the account with `RunnerImageBuildSubnetId` |
+| TagOnCreate | `ec2:CreateTags` | only with `ec2:CreateAction` = `RunInstances`, `CreateKeyPair`, `CreateSecurityGroup` or `CreateImage` and the request tag |
+| TagBuiltImages | `ec2:CreateTags` | AMIs and snapshots already tagged `spotlane-builder=installer` |
+| ManageTemporaryAccess | `ec2:AuthorizeSecurityGroupIngress`, `DeleteSecurityGroup`, `DeleteKeyPair` | tagged security groups and key pairs |
+| ManageBuildInstance | `ec2:StopInstances`, `TerminateInstances`, `ModifyInstanceAttribute`, `CreateImage` | tagged instances |
+| CleanupBuildVolumes | `ec2:DeleteVolume` | tagged volumes |
+| CreateTaggedImage | `ec2:CreateImage` | AMIs and snapshots with the request tag |
+| ManageBuiltImages | `ec2:ModifyImageAttribute`, `DeregisterImage`, `DeleteSnapshot` | tagged AMIs and snapshots |
+| PublishImageParameters | `ssm:PutParameter`, `ssm:GetParameter` | `parameter<RunnerImageParameterPrefix>images/*` |
+
+The control plane resolves those parameters with its existing `ResolveRunnerImageParameters` grant
+(`parameter<RunnerImageParameterPrefix>*`). The weekly schedule's role can only
+`codebuild:StartBuild` the runner image project. No `iam:PassRole`: the build VM has no instance
+profile.
 
 No `iam:CreateServiceLinkedRole`, no write access to anything outside the stack, no KMS (SSE-S3,
 SSE-SQS and the `aws/secretsmanager` key need no extra grants). If EBS encryption by default uses a
@@ -481,6 +579,21 @@ warm instance, only while UI or API requests arrive; that is a few cents at $0.0
 **Per upgrade** (new `ServerSourceImage`): one CodeBuild run of about 1 to 2 minutes (provisioning,
 crane download, copy) ≈ $0.01, free within the 100 monthly free build minutes, plus a few seconds of
 the 128 MB custom resource function. Re-deploying the same image runs no build.
+
+**Runner image builds** (both images built in parallel; estimates*, check the pages above and
+[EC2 On-Demand pricing](https://aws.amazon.com/ec2/pricing/on-demand/)):
+
+| Item | Per build | Per month (weekly, about 4.3 builds) |
+|---|---|---|
+| CodeBuild `general1.small`, ~45 min wall time | ≈ $0.23 | ≈ $1.00 (the first 100 minutes each month are free) |
+| Build VMs `c7i.large` + `c7g.large` on demand, ~30 min each | ≈ $0.08 | ≈ $0.35 |
+| Public IPv4 and 10 GiB gp3 of the build VMs | < $0.01 | < $0.05 |
+| AMI snapshots: 2 images × `RunnerImageKeep` (3) AMIs × ~5 GB at ~$0.05 / GB-month | | ≈ $1.50 |
+| ECR: up to 3 builder images (~1 GB each with Packer, plugins and the Azure CLI) | | ≈ $0.30 |
+| **Total** | | **≈ $3 / month** |
+
+Each upgrade adds one build (≈ $0.30). `RunnerImageKeep=1` roughly halves the snapshot storage but
+leaves no older AMI to fall back to.
 
 **Per 1,000 jobs** (10-minute jobs, `m7g.large`-class spot VM, 30 GB root volume), control plane
 plus per-VM overheads, excluding the VM's own hourly price (pass-through EC2 spot price):
@@ -536,6 +649,15 @@ gateway costs far more at low volume, so the template does not create one.
   shows `ACTIVE`, then the new image. Otherwise the history endpoint fails and triage runs without
   history until the index is active. Jobs last written by an older server have no history key
   and are not in the index; history fills in with new runs, no backfill is needed.
+- **Runner images on upgrade:** a new release pins a new `RunnerImageBuilderSourceImage`; the
+  update copies it and starts a runner image build without waiting for it. Runners keep using the
+  previous AMIs until the build overwrites the parameters. Rolling back the stack starts a build
+  with the previous builder image.
+- **Upgrading from a template without runner image builds:** `RunnerImageBuild` defaults to `true`,
+  so the update starts building images; your explicit `RunnerImageArm64`/`RunnerImageX64` stay in
+  use. Stacks with `ExistingSubnetMap` must add `RunnerImageBuildSubnetId` (a public subnet) or set
+  `RunnerImageBuild=false`; a template rule rejects the update otherwise. To move to the built
+  images, clear `RunnerImageArm64`/`RunnerImageX64` after the first build succeeded.
 - Config-only changes (images, CI app ID, subnets, `Oidc*` parameters) rewrite the SSM parameter and change
   `SPOTLANE_CONFIG_REVISION`, which makes Lambda start fresh execution environments.
 
@@ -548,7 +670,14 @@ gateway costs far more at low volume, so the template does not create one.
 
 | Deleted | Retained (delete manually if unwanted) |
 |---|---|
-| Lambda functions, Function URL, permissions, event source mapping, schedule, queues (and their messages), SSM parameter, log groups, IAM roles, VPC/subnets/IGW/SG, all secrets, the image copy build project, the stack's ECR repository and its images | DynamoDB table (job history), S3 bucket (telemetry; must be emptied before it can be deleted), `AWSServiceRoleForEC2Spot` if created here, images in a `ServerImageUri` repository, AMIs |
+| Lambda functions, Function URL, permissions, event source mapping, schedules, queues (and their messages), SSM parameter, log groups, IAM roles, VPC/subnets/IGW/SG, all secrets, the image copy and runner image build projects, the stack's ECR repositories and their images | DynamoDB table (job history), S3 bucket (telemetry; must be emptied before it can be deleted), `AWSServiceRoleForEC2Spot` if created here, images in a `ServerImageUri` repository, AMIs and their snapshots (built ones are tagged `spotlane-builder=installer`), the parameters under `<RunnerImageParameterPrefix>images/` |
+
+Wait for a running runner image build to finish (or stop it) before deleting the stack: deleting
+the VPC fails while a build VM is still in it, and a build that loses its role midway can leave the
+temporary instance, key pair and security group (all tagged `spotlane-builder=installer`) behind.
+To remove built images: `aws ec2 describe-images --owners self --filters Name=tag:spotlane-builder,Values=installer`,
+then `deregister-image` and `delete-snapshot` for each, and
+`aws ssm delete-parameters --names /spotlane/images/ubuntu24-full-arm64 /spotlane/images/ubuntu24-full-x64`.
 
 The secrets have fixed names (`<stack>/...`). If Secrets Manager keeps a deleted secret in its
 recovery window, re-creating a stack with the same name fails until the secret is restored or
@@ -597,6 +726,15 @@ deploy/aws/scripts/check-against-server.sh
   while override mode creates none of them, the repository settings, the pinned and
   checksum-verified `crane` download, the timeouts (build + queue fit in the function, which fits in
   `ServiceTimeout`), the inline code (no comments, no `cfnresponse`), and the two image copy roles.
+- `runner_images_test.go` checks the runner image rules (build disabled needs `RunnerImageArm64`,
+  build enabled needs the builder image and, with existing subnets, a build subnet), parameter
+  patterns and the pin-friendly layout of `RunnerImageBuilderSourceImage`, which resources exist with
+  the build on, off and without a schedule, the default SSM names in `server.yaml` and that explicit
+  values win, the build environment contract of `images/builder/run.sh`, that the parameter path is
+  covered by both the build role and the control plane's `ResolveRunnerImageParameters` grant, the
+  build role's actions and `spotlane-builder=installer` conditions, the schedule's templated
+  CodeBuild target and role, the trigger wiring (Delete answers success first, no waiting), the
+  builder image copy and the outputs.
 - `scripts/check-against-server.sh` needs a `spotlane-server` checkout next to this repo (or
   `SPOTLANE_SERVER_DIR`). Without writing to it, it uses `go test -overlay` to dump
   `CreateTableInput` plus the `TimeToLiveInput` specification as JSON and to run `app.LoadConfig` on every rendered config, then diffs the
@@ -621,6 +759,9 @@ deploy/aws/scripts/check-against-server.sh
 - SQS event source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html
 - Partial batch responses: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html
 - Scheduler templated targets: https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html
+- Packer amazon plugin (minimal IAM policy, amazon-ebs): https://developer.hashicorp.com/packer/integrations/hashicorp/amazon and https://github.com/hashicorp/packer-plugin-amazon/tree/v1.8.4/builder
+- EC2 tag-on-create and `ec2:CreateAction`: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/supported-iam-actions-tagging.html
+- CloudFormation template size limits: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cloudformation-limits.html
 - Scheduler context attributes: https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-schedule-context-attributes.html
 - Spot service-linked role: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/service-linked-roles-spot-instance-requests.html
 - SSM parameters as AMI IDs: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-systems-manager-parameter-to-find-AMI.html

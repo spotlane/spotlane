@@ -7,6 +7,9 @@ Parameters:
     Default: ""
     Description: Public spotlane-server image (linux/arm64, Lambda) the stack copies into a private ECR repository in this Region.
     AllowedPattern: '^$|^ghcr\.io/spotlane/spotlane-server@sha256:[a-f0-9]{64}$'
+  RunnerImageBuilderSourceImage:
+    Type: String
+    Description: Public spotlane-image-builder image the stack copies into a private ECR repository in this Region.
   LambdaMemoryMB:
     Type: Number
     Default: 512

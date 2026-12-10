@@ -52,7 +52,8 @@ for d in aws azure gcp; do
 done
 server_ref="ghcr.io/spotlane/spotlane-server@sha256:$(printf 'a%.0s' {1..64})"
 aws_ref="ghcr.io/spotlane/spotlane-server@sha256:$(printf 'b%.0s' {1..64})"
-SPOTLANE_ROOT="$fake_root" "$here/pin-release.sh" v0.0.0-check "$server_ref" "$aws_ref"
+builder_ref="ghcr.io/spotlane/spotlane-image-builder@sha256:$(printf 'c%.0s' {1..64})"
+SPOTLANE_ROOT="$fake_root" "$here/pin-release.sh" v0.0.0-check "$server_ref" "$aws_ref" "$builder_ref"
 SPOTLANE_ROOT="$fake_root" SOURCE_DATE_EPOCH=1700000000 "$here/bundle-installers.sh" v0.0.0-check "$work/dist"
 
 mkdir -p "$work/extract"

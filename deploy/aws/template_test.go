@@ -110,7 +110,13 @@ const (
 	fakeRepository   = "spotlane-serverrepository-abc123"
 	fakeCopiedDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 	releaseImage     = "ghcr.io/spotlane/spotlane-server@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+
+	fakeBuilderRepository = "spotlane-builderrepository-def456"
+	fakeBuilderDigest     = "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+	builderImage          = "ghcr.io/spotlane/spotlane-image-builder@sha256:5555555555555555555555555555555555555555555555555555555555555555"
 )
+
+type noValue struct{}
 
 func (s *stack) condition(name string) bool {
 	if v, ok := s.cache[name]; ok {
@@ -161,6 +167,8 @@ func (s *stack) ref(name string) any {
 		return fakeStack
 	case "AWS::Partition":
 		return "aws"
+	case "AWS::NoValue":
+		return noValue{}
 	}
 	if v, ok := s.params[name]; ok {
 		return v
@@ -177,6 +185,10 @@ func (s *stack) ref(name string) any {
 			return "spotlane-RunnerInstanceProfile-ABC"
 		case "ServerRepository":
 			return fakeRepository
+		case "BuilderRepository":
+			return fakeBuilderRepository
+		case "RunnerImageProject":
+			return fakeStack + "-runner-images"
 		}
 		if strings.HasPrefix(name, "Subnet") {
 			return "subnet-0000000000000000" + strings.TrimPrefix(name, "Subnet")
@@ -204,6 +216,14 @@ func (s *stack) getAtt(res, attr string) any {
 		return "arn:aws:ecr:" + fakeRegion + ":" + fakeAccount + ":repository/" + fakeRepository
 	case res == "ServerImageCopy" && attr == "ImageDigest":
 		return fakeCopiedDigest
+	case res == "BuilderRepository" && attr == "RepositoryUri":
+		return fakeAccount + ".dkr.ecr." + fakeRegion + ".amazonaws.com/" + fakeBuilderRepository
+	case res == "BuilderRepository" && attr == "Arn":
+		return "arn:aws:ecr:" + fakeRegion + ":" + fakeAccount + ":repository/" + fakeBuilderRepository
+	case res == "BuilderImageCopy" && attr == "ImageDigest":
+		return fakeBuilderDigest
+	case res == "RunnerImageProject" && attr == "Arn":
+		return "arn:aws:codebuild:" + fakeRegion + ":" + fakeAccount + ":project/" + fakeStack + "-runner-images"
 	}
 	return "arn:aws:fake:" + res + ":" + attr
 }
@@ -213,7 +233,9 @@ func (s *stack) eval(expr any) any {
 	case []any:
 		out := make([]any, 0, len(e))
 		for _, x := range e {
-			out = append(out, s.eval(x))
+			if v := s.eval(x); v != (noValue{}) {
+				out = append(out, v)
+			}
 		}
 		return out
 	case map[string]any:
@@ -450,6 +472,7 @@ var configCases = []struct {
 	subnets   map[string]string
 	sgs       []string
 	images    []string
+	imageRefs map[string]string
 	ci        string
 	ciSecrets []string
 	auth      authConfig
@@ -459,7 +482,8 @@ var configCases = []struct {
 		params:    map[string]any{"CIProvider": "github", "GitHubAppId": 4242, "RunnerImageArm64": "ami-0123456789abcdef0"},
 		subnets:   map[string]string{"eu-west-1a": "subnet-00000000000000000", "eu-west-1b": "subnet-00000000000000001", "eu-west-1c": "subnet-00000000000000002"},
 		sgs:       []string{"sg-00000000000000001"},
-		images:    []string{"ubuntu24-full-arm64"},
+		images:    []string{"ubuntu24-full-arm64", "ubuntu24-full-x64"},
+		imageRefs: map[string]string{"ubuntu24-full-arm64": "ami-0123456789abcdef0", "ubuntu24-full-x64": "/spotlane/images/ubuntu24-full-x64"},
 		ci:        "github",
 		ciSecrets: []string{"GitHubPrivateKeySecret", "GitHubWebhookSecret"},
 		auth:      adminOnlyAuth,
@@ -467,20 +491,21 @@ var configCases = []struct {
 	{
 		name: "gitlab-existing-network-x64",
 		params: map[string]any{
-			"CIProvider": "gitlab", "GitLabBaseUrl": "https://gitlab.example.com",
+			"CIProvider": "gitlab", "GitLabBaseUrl": "https://gitlab.example.com", "RunnerImageBuild": "false",
 			"RunnerImageArm64": "/spotlane/images/arm64", "RunnerImageX64": "resolve:ssm:/spotlane/images/x64:3",
 			"ExistingSubnetMap": "eu-west-1a=subnet-0aaa,eu-west-1b=subnet-0bbb", "ExistingSecurityGroupIds": "sg-0aaa,sg-0bbb",
 		},
 		subnets:   map[string]string{"eu-west-1a": "subnet-0aaa", "eu-west-1b": "subnet-0bbb"},
 		sgs:       []string{"sg-0aaa", "sg-0bbb"},
 		images:    []string{"ubuntu24-full-arm64", "ubuntu24-full-x64"},
+		imageRefs: map[string]string{"ubuntu24-full-arm64": "/spotlane/images/arm64", "ubuntu24-full-x64": "resolve:ssm:/spotlane/images/x64:3"},
 		ci:        "gitlab",
 		ciSecrets: []string{"GitLabApiTokenSecret", "GitLabWebhookSecret"},
 		auth:      adminOnlyAuth,
 	},
 	{
 		name:      "buildkite-created-vpc-2az-default-sg",
-		params:    map[string]any{"CIProvider": "buildkite", "RunnerImageArm64": "ami-0123456789abcdef0", "AvailabilityZoneCount": "2"},
+		params:    map[string]any{"CIProvider": "buildkite", "RunnerImageArm64": "ami-0123456789abcdef0", "AvailabilityZoneCount": "2", "RunnerImageBuild": "false"},
 		subnets:   map[string]string{"eu-west-1a": "subnet-00000000000000000", "eu-west-1b": "subnet-00000000000000001"},
 		sgs:       []string{"sg-00000000000000001"},
 		images:    []string{"ubuntu24-full-arm64"},
@@ -491,13 +516,14 @@ var configCases = []struct {
 	{
 		name: "github-oidc-confidential",
 		params: map[string]any{
-			"CIProvider": "github", "GitHubAppId": 7, "RunnerImageArm64": "ami-0123456789abcdef0",
+			"CIProvider": "github", "GitHubAppId": 7,
 			"OidcIssuer": "https://login.example.com/tenant/v2.0", "OidcClientId": "spotlane", "OidcConfidentialClient": "true",
 			"OidcAllowedEmails": "ops@example.com,dev@example.com", "OidcAllowedDomains": "example.com", "OidcAllowedGroups": "ci-admins,Platform Team",
 		},
 		subnets:   map[string]string{"eu-west-1a": "subnet-00000000000000000", "eu-west-1b": "subnet-00000000000000001", "eu-west-1c": "subnet-00000000000000002"},
 		sgs:       []string{"sg-00000000000000001"},
-		images:    []string{"ubuntu24-full-arm64"},
+		images:    []string{"ubuntu24-full-arm64", "ubuntu24-full-x64"},
+		imageRefs: map[string]string{"ubuntu24-full-arm64": "/spotlane/images/ubuntu24-full-arm64", "ubuntu24-full-x64": "/spotlane/images/ubuntu24-full-x64"},
 		ci:        "github",
 		ciSecrets: []string{"GitHubPrivateKeySecret", "GitHubWebhookSecret"},
 		auth: authConfig{
@@ -509,7 +535,7 @@ var configCases = []struct {
 	{
 		name: "gitlab-oidc-public-groups-only",
 		params: map[string]any{
-			"CIProvider": "gitlab", "GitLabBaseUrl": "https://gitlab.com", "RunnerImageArm64": "ami-0123456789abcdef0",
+			"CIProvider": "gitlab", "GitLabBaseUrl": "https://gitlab.com", "RunnerImageArm64": "ami-0123456789abcdef0", "RunnerImageBuild": "false",
 			"OidcIssuer": "https://gitlab.example.com", "OidcClientId": "abc123", "OidcAllowedGroups": "infra",
 		},
 		subnets:   map[string]string{"eu-west-1a": "subnet-00000000000000000", "eu-west-1b": "subnet-00000000000000001", "eu-west-1c": "subnet-00000000000000002"},
@@ -524,9 +550,22 @@ var configCases = []struct {
 	},
 	{
 		name:      "existing-network-no-sgs",
-		params:    map[string]any{"CIProvider": "github", "GitHubAppId": 1, "RunnerImageArm64": "ami-0123456789abcdef0", "ExistingSubnetMap": "eu-west-1a=subnet-0aaa"},
+		params:    map[string]any{"CIProvider": "github", "GitHubAppId": 1, "RunnerImageArm64": "ami-0123456789abcdef0", "ExistingSubnetMap": "eu-west-1a=subnet-0aaa", "RunnerImageBuild": "false"},
 		subnets:   map[string]string{"eu-west-1a": "subnet-0aaa"},
 		images:    []string{"ubuntu24-full-arm64"},
+		ci:        "github",
+		ciSecrets: []string{"GitHubPrivateKeySecret", "GitHubWebhookSecret"},
+		auth:      adminOnlyAuth,
+	},
+	{
+		name: "built-images-custom-prefix-explicit-x64",
+		params: map[string]any{
+			"CIProvider": "github", "GitHubAppId": 3, "RunnerImageParameterPrefix": "/ci/runners/", "RunnerImageX64": "ami-0fedcba9876543210",
+			"ExistingSubnetMap": "eu-west-1a=subnet-0aaa", "RunnerImageBuildSubnetId": "subnet-0ccc",
+		},
+		subnets:   map[string]string{"eu-west-1a": "subnet-0aaa"},
+		images:    []string{"ubuntu24-full-arm64", "ubuntu24-full-x64"},
+		imageRefs: map[string]string{"ubuntu24-full-arm64": "/ci/runners/images/ubuntu24-full-arm64", "ubuntu24-full-x64": "ami-0fedcba9876543210"},
 		ci:        "github",
 		ciSecrets: []string{"GitHubPrivateKeySecret", "GitHubWebhookSecret"},
 		auth:      adminOnlyAuth,
@@ -600,6 +639,11 @@ func TestServerConfigRenders(t *testing.T) {
 			sort.Strings(names)
 			if !reflect.DeepEqual(names, tc.images) {
 				t.Errorf("images = %v, want %v", names, tc.images)
+			}
+			for n, want := range tc.imageRefs {
+				if got := c.Images[n]["aws"]; got != want {
+					t.Errorf("image %s aws = %q, want %q", n, got, want)
+				}
 			}
 			if !reflect.DeepEqual(c.Auth, tc.auth) {
 				t.Errorf("auth = %+v, want %+v", c.Auth, tc.auth)
@@ -697,7 +741,7 @@ func TestOidcRules(t *testing.T) {
 		{map[string]any{"OidcIssuer": "https://login.example.com", "OidcClientId": "x", "OidcAllowedGroups": "g"}, true},
 	}
 	for _, tc := range cases {
-		params := map[string]any{"ServerSourceImage": releaseImage}
+		params := map[string]any{"ServerSourceImage": releaseImage, "RunnerImageBuilderSourceImage": builderImage}
 		for k, v := range tc.params {
 			params[k] = v
 		}
@@ -734,6 +778,9 @@ func roleActions(t *testing.T, tpl template, role string) map[string][]string {
 		doc := p.(map[string]any)["PolicyDocument"].(map[string]any)
 		for _, st := range doc["Statement"].([]any) {
 			m := st.(map[string]any)
+			if branches, ok := m["Fn::If"].([]any); ok {
+				m = branches[1].(map[string]any)
+			}
 			var acts []string
 			switch a := m["Action"].(type) {
 			case string:

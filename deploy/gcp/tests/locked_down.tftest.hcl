@@ -9,9 +9,10 @@ mock_provider "google-beta" {
 mock_provider "random" {}
 
 variables {
-  project_id = "example-project"
-  region     = "europe-west3"
-  image      = "ghcr.io/spotlane/spotlane-server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  project_id           = "example-project"
+  region               = "europe-west3"
+  image                = "ghcr.io/spotlane/spotlane-server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  runner_image_builder = "ghcr.io/spotlane/spotlane-image-builder@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   runner_regions = {
     "europe-west3" = "10.80.0.0/20"
   }
@@ -157,8 +158,10 @@ run "shared_vpc_subnets" {
     condition = output.shared_vpc_grants == [
       { subnetwork = "projects/host-project/regions/europe-west3/subnetworks/ci-runners", role = "roles/compute.networkUser", member = "serviceAccount:sa@example-ci.iam.gserviceaccount.com" },
       { subnetwork = "projects/host-project/regions/europe-west4/subnetworks/ci-runners", role = "roles/compute.networkUser", member = "serviceAccount:sa@example-ci.iam.gserviceaccount.com" },
+      { subnetwork = "projects/host-project/regions/europe-west3/subnetworks/ci-runners", role = "roles/compute.networkUser", member = "serviceAccount:sa@example-ci.iam.gserviceaccount.com" },
+      { subnetwork = "projects/host-project/regions/europe-west3/subnetworks/ci-runners", role = "roles/compute.networkUser", member = "serviceAccount:service-123456789012@serverless-robot-prod.iam.gserviceaccount.com" },
     ]
-    error_message = "shared_vpc_grants must list networkUser per subnet for the controller"
+    error_message = "shared_vpc_grants must list networkUser per subnet for the controller, and on the build subnet for the builder and the Cloud Run service agent"
   }
 }
 
@@ -376,6 +379,10 @@ run "no_egress_rejected" {
 
 run "nat_off_by_default" {
   command = plan
+
+  variables {
+    runner_image_build = false
+  }
 
   assert {
     condition     = length(google_compute_router.runners) == 0 && length(google_compute_router_nat.runners) == 0

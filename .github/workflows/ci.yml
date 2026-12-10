@@ -119,10 +119,25 @@ jobs:
 
   images:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: hashicorp/setup-packer@v3
         with:
           version: 1.16.3
       - run: make -C images check
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: image builder container
+        run: |
+          make dist VERSION=v0.0.0-ci
+          docker build -f images/builder/Dockerfile --build-arg VERSION=v0.0.0-ci -t spotlane-image-builder:ci .
+          docker run --rm --entrypoint packer spotlane-image-builder:ci plugins installed | tee plugins.txt
+          for p in amazon googlecompute azure; do grep -q "github.com/hashicorp/$p/" plugins.txt; done
+          docker run --rm --entrypoint sh spotlane-image-builder:ci -c 'aws --version && az version --output none && jq --version && test -x /opt/spotlane/bin/spotlane-linux-amd64 && test -x /opt/spotlane/bin/spotlane-linux-arm64'
+          if docker run --rm -e SPOTLANE_CLOUD=none spotlane-image-builder:ci; then
+            echo "builder accepted an invalid cloud" >&2
+            exit 1
+          fi

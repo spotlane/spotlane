@@ -5,22 +5,25 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 )
 
-var imageCopyResources = []string{
-	"ServerRepository",
+var serverCopyResources = []string{"ServerRepository", "ServerImageCopy"}
+
+var sharedCopyResources = []string{
 	"ImageCopyBuildLogGroup",
 	"ImageCopyBuildRole",
 	"ImageCopyProject",
 	"ImageCopyFunctionLogGroup",
 	"ImageCopyFunctionRole",
 	"ImageCopyFunction",
-	"ServerImageCopy",
 }
+
+var imageCopyResources = append(slices.Clone(serverCopyResources), sharedCopyResources...)
 
 const overrideImage = "123456789012.dkr.ecr.eu-west-1.amazonaws.com/spotlane/server@sha256:3333333333333333333333333333333333333333333333333333333333333333"
 
@@ -38,6 +41,9 @@ func TestServerImageSourceRule(t *testing.T) {
 		{map[string]any{"ServerSourceImage": releaseImage}, true},
 		{map[string]any{"ServerImageUri": overrideImage}, true},
 		{map[string]any{"ServerSourceImage": releaseImage, "ServerImageUri": overrideImage}, true},
+	}
+	for _, tc := range cases {
+		tc.params["RunnerImageBuilderSourceImage"] = builderImage
 	}
 	for _, tc := range cases {
 		if ok := rulesPass(tpl, newStack(tpl, tc.params)); ok != tc.ok {
@@ -113,14 +119,35 @@ func TestServerImageCopyOrOverride(t *testing.T) {
 		t.Errorf("copy mode PullServerImage resource = %v", got)
 	}
 	cr := s.eval(props(tpl, "ServerImageCopy")).(map[string]any)
-	if cr["SourceImage"] != releaseImage || cr["RepositoryName"] != fakeRepository || cr["Tag"] != "sha256-"+strings.Repeat("2", 64) {
+	if cr["SourceImage"] != releaseImage || cr["RepositoryName"] != fakeRepository || cr["Tag"] != "sha256-"+strings.Repeat("2", 64) ||
+		cr["Platform"] != "linux/arm64" || cr["RepositoryUri"] != fakeAccount+".dkr.ecr."+fakeRegion+".amazonaws.com/"+fakeRepository {
 		t.Errorf("custom resource properties = %v", cr)
 	}
 
-	s = newStack(tpl, map[string]any{"ServerSourceImage": releaseImage, "ServerImageUri": overrideImage})
+	s = newStack(tpl, map[string]any{"ServerSourceImage": releaseImage, "ServerImageUri": overrideImage, "RunnerImageBuild": "false"})
 	for _, res := range imageCopyResources {
 		if cond, _ := tpl.Resources[res]["Condition"].(string); cond != "" && s.condition(cond) {
-			t.Errorf("override mode: %s created", res)
+			t.Errorf("override mode without runner image build: %s created", res)
+		}
+	}
+	if got := s.eval(props(tpl, "ImageCopyBuildRole")["Policies"]); got == nil {
+		t.Error("image copy build role policies do not evaluate")
+	}
+	sb := newStack(tpl, map[string]any{"ServerImageUri": overrideImage})
+	for _, res := range serverCopyResources {
+		if cond := tpl.Resources[res]["Condition"].(string); sb.condition(cond) {
+			t.Errorf("override mode with runner image build: %s created", res)
+		}
+	}
+	for _, res := range sharedCopyResources {
+		if cond := tpl.Resources[res]["Condition"].(string); !sb.condition(cond) {
+			t.Errorf("override mode with runner image build: shared %s not created", res)
+		}
+	}
+	for _, role := range []string{"ImageCopyBuildRole", "ImageCopyFunctionRole"} {
+		text := fmt.Sprint(sb.eval(props(tpl, role)["Policies"]))
+		if strings.Contains(text, fakeRepository) || !strings.Contains(text, fakeBuilderRepository) {
+			t.Errorf("override mode: %s policies = %s, want the builder repository only", role, text)
 		}
 	}
 	if got := imageURI(s); got != overrideImage {
@@ -221,7 +248,7 @@ func TestImageCopyBuild(t *testing.T) {
 	if verify < 0 || extract < 0 || verify > extract {
 		t.Error("crane must be checksum-verified before it is extracted")
 	}
-	for _, want := range []string{"${CRANE_VERSION}", "--platform linux/arm64 config", "--platform linux/arm64 copy", "docker"} {
+	for _, want := range []string{"${CRANE_VERSION}", `--platform "$PLATFORM" config`, `--platform "$PLATFORM" copy`, `test "$platform" = "$PLATFORM"`, "docker"} {
 		if has := strings.Contains(all, want); has == (want == "docker") {
 			t.Errorf("buildspec contains %q = %v", want, has)
 		}
@@ -269,14 +296,15 @@ func TestImageCopyRolesAreLeastPrivilege(t *testing.T) {
 	tpl := loadTemplate(t)
 	want := map[string]map[string][]string{
 		"ImageCopyBuildRole": {
-			"Logs":            {"logs:CreateLogStream", "logs:PutLogEvents"},
-			"RegistryLogin":   {"ecr:GetAuthorizationToken"},
-			"PushServerImage": {"ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:CompleteLayerUpload", "ecr:GetDownloadUrlForLayer", "ecr:InitiateLayerUpload", "ecr:PutImage", "ecr:UploadLayerPart"},
+			"Logs":          {"logs:CreateLogStream", "logs:PutLogEvents"},
+			"RegistryLogin": {"ecr:GetAuthorizationToken"},
+			"PushImages":    {"ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:CompleteLayerUpload", "ecr:GetDownloadUrlForLayer", "ecr:InitiateLayerUpload", "ecr:PutImage", "ecr:UploadLayerPart"},
 		},
 		"ImageCopyFunctionRole": {
-			"Logs":       {"logs:CreateLogStream", "logs:PutLogEvents"},
-			"RunBuild":   {"codebuild:BatchGetBuilds", "codebuild:StartBuild", "codebuild:StopBuild"},
-			"ReadDigest": {"ecr:DescribeImages"},
+			"Logs":                  {"logs:CreateLogStream", "logs:PutLogEvents"},
+			"RunBuild":              {"codebuild:BatchGetBuilds", "codebuild:StartBuild", "codebuild:StopBuild"},
+			"ReadDigest":            {"ecr:DescribeImages"},
+			"StartRunnerImageBuild": {"codebuild:StartBuild"},
 		},
 	}
 	for role, w := range want {
@@ -286,6 +314,9 @@ func TestImageCopyRolesAreLeastPrivilege(t *testing.T) {
 		for _, p := range props(tpl, role)["Policies"].([]any) {
 			for _, st := range p.(map[string]any)["PolicyDocument"].(map[string]any)["Statement"].([]any) {
 				m := st.(map[string]any)
+				if branches, ok := m["Fn::If"].([]any); ok {
+					m = branches[1].(map[string]any)
+				}
 				if m["Resource"] == "*" && m["Sid"] != "RegistryLogin" {
 					t.Errorf("%s %s grants on every resource", role, m["Sid"])
 				}

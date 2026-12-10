@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -36,8 +37,9 @@ func ref(c string) string {
 }
 
 var (
-	serverRef = ref("a")
-	awsRef    = ref("b")
+	serverRef  = ref("a")
+	awsRef     = ref("b")
+	builderRef = "ghcr.io/spotlane/spotlane-image-builder@sha256:" + strings.Repeat("e", 64)
 )
 
 func requireTools(t *testing.T, tools ...string) {
@@ -152,14 +154,28 @@ func mustReplaceOnce(t *testing.T, s, old, new string) string {
 	return strings.Replace(s, old, new, 1)
 }
 
-func expectedGCP(t *testing.T, orig, image string) string {
+var hclType = regexp.MustCompile(`(?m)^  type( *)= string$`)
+
+func expectedGCP(t *testing.T, orig, name, image string) string {
 	t.Helper()
-	start := strings.Index(orig, "variable \"image\" {\n")
+	start := strings.Index(orig, "variable \""+name+"\" {\n")
 	if start < 0 {
-		t.Fatal("variable \"image\" not found")
+		t.Fatalf("variable %q not found", name)
 	}
 	end := start + strings.Index(orig[start:], "\n}\n")
-	block := mustReplaceOnce(t, orig[start:end], "  type        = string", "  type        = string\n  default     = \""+image+"\"")
+	block := orig[start:end]
+	loc := hclType.FindStringSubmatchIndex(block)
+	if loc == nil {
+		t.Fatalf("variable %q has no type = string line", name)
+	}
+	pad := block[loc[2]:loc[3]]
+	line := block[loc[0]:loc[1]]
+	def := "\n  default" + strings.Repeat(" ", len("type")+len(pad)-len("default")) + "= \""
+	if strings.Contains(block, def+"\"") {
+		block = mustReplaceOnce(t, block, def+"\"", def+image+"\"")
+	} else {
+		block = mustReplaceOnce(t, block, line, line+def+image+"\"")
+	}
 	return orig[:start] + block + orig[end:]
 }
 
@@ -186,12 +202,16 @@ func checkPinned(t *testing.T, root string, before map[string]string, wantAWS st
 	if got := tmpl.Parameters["ServerSourceImage"]["Default"]; got != awsRef {
 		t.Errorf("ServerSourceImage Default = %v, want %s", got, awsRef)
 	}
+	if got := tmpl.Parameters["RunnerImageBuilderSourceImage"]["Default"]; got != builderRef {
+		t.Errorf("RunnerImageBuilderSourceImage Default = %v, want %s", got, builderRef)
+	}
 
-	if got, want := readFile(t, root, gcpFile), expectedGCP(t, before[gcpFile], serverRef); got != want {
+	if got, want := readFile(t, root, gcpFile), expectedGCP(t, expectedGCP(t, before[gcpFile], "image", serverRef), "runner_image_builder", builderRef); got != want {
 		t.Errorf("gcp variables mismatch:\n got:\n%s\nwant:\n%s", got, want)
 	}
 
 	wantBicep := mustReplaceOnce(t, before[bicepFile], "\nparam serverImage string\n", "\nparam serverImage string = '"+serverRef+"'\n")
+	wantBicep = mustReplaceOnce(t, wantBicep, "\nparam runnerImageBuilder string\n", "\nparam runnerImageBuilder string = '"+builderRef+"'\n")
 	if got := readFile(t, root, bicepFile); got != wantBicep {
 		t.Errorf("bicep mismatch")
 	}
@@ -199,15 +219,21 @@ func checkPinned(t *testing.T, root string, before map[string]string, wantAWS st
 	gotARM := readFile(t, root, armFile)
 	want := decodeJSON(t, before[armFile])
 	want["parameters"].(map[string]any)["serverImage"].(map[string]any)["defaultValue"] = serverRef
+	want["parameters"].(map[string]any)["runnerImageBuilder"].(map[string]any)["defaultValue"] = builderRef
 	if got := decodeJSON(t, gotARM); !reflect.DeepEqual(got, want) {
-		t.Errorf("arm template changed beyond parameters.serverImage.defaultValue")
+		t.Errorf("arm template changed beyond the pinned defaultValues")
 	}
 	if strings.HasSuffix(before[armFile], "\n") != strings.HasSuffix(gotARM, "\n") {
 		t.Errorf("arm template trailing newline changed")
 	}
-	if got, want := len(strings.Split(gotARM, "\n")), len(strings.Split(before[armFile], "\n"))+1; got != want {
+	if got, want := len(strings.Split(gotARM, "\n")), len(strings.Split(before[armFile], "\n"))+2; got != want {
 		t.Errorf("arm template has %d lines, want %d", got, want)
 	}
+}
+
+func withBuilder(t *testing.T, aws string) string {
+	t.Helper()
+	return mustReplaceOnce(t, aws, "  RunnerImageBuilderSourceImage:\n    Type: String\n", "  RunnerImageBuilderSourceImage:\n    Type: String\n    Default: "+builderRef+"\n")
 }
 
 func TestPinReleaseReplacesEmptyDefault(t *testing.T) {
@@ -215,13 +241,13 @@ func TestPinReleaseReplacesEmptyDefault(t *testing.T) {
 	aws := fixtureAWS(t)
 	root := newRoot(t, aws)
 	before := snapshot(t, root)
-	if out, err := pin(t, root, version, serverRef, awsRef); err != nil {
+	if out, err := pin(t, root, version, serverRef, awsRef, builderRef); err != nil {
 		t.Fatalf("pin-release failed: %v\n%s", err, out)
 	}
-	checkPinned(t, root, before, mustReplaceOnce(t, aws, "    Default: \"\"\n", "    Default: "+awsRef+"\n"))
+	checkPinned(t, root, before, withBuilder(t, mustReplaceOnce(t, aws, "    Default: \"\"\n", "    Default: "+awsRef+"\n")))
 
 	after := snapshot(t, root)
-	out, err := pin(t, root, version, serverRef, awsRef)
+	out, err := pin(t, root, version, serverRef, awsRef, builderRef)
 	if err == nil || !strings.Contains(out, "already pinned") {
 		t.Fatalf("second pin-release: err=%v out=%s", err, out)
 	}
@@ -235,10 +261,10 @@ func TestPinReleaseInsertsMissingDefault(t *testing.T) {
 	aws := mustReplaceOnce(t, fixtureAWS(t), "    Default: \"\"\n", "")
 	root := newRoot(t, aws)
 	before := snapshot(t, root)
-	if out, err := pin(t, root, version, serverRef, awsRef); err != nil {
+	if out, err := pin(t, root, version, serverRef, awsRef, builderRef); err != nil {
 		t.Fatalf("pin-release failed: %v\n%s", err, out)
 	}
-	checkPinned(t, root, before, mustReplaceOnce(t, aws, "    Type: String\n    Description: Public", "    Type: String\n    Default: "+awsRef+"\n    Description: Public"))
+	checkPinned(t, root, before, withBuilder(t, mustReplaceOnce(t, aws, "    Type: String\n    Description: Public spotlane-server", "    Type: String\n    Default: "+awsRef+"\n    Description: Public spotlane-server")))
 }
 
 func TestPinReleaseRealAWSTemplate(t *testing.T) {
@@ -248,7 +274,7 @@ func TestPinReleaseRealAWSTemplate(t *testing.T) {
 		t.Skip("deploy/aws/template.yaml has no ServerSourceImage parameter yet")
 	}
 	root := newRoot(t, aws)
-	if out, err := pin(t, root, version, serverRef, awsRef); err != nil {
+	if out, err := pin(t, root, version, serverRef, awsRef, builderRef); err != nil {
 		t.Fatalf("pin-release failed: %v\n%s", err, out)
 	}
 	var tmpl struct {
@@ -285,17 +311,20 @@ func TestPinReleaseRejects(t *testing.T) {
 	}{
 		{name: "no args", args: []string{}, want: "usage"},
 		{name: "two args", args: []string{version, serverRef}, want: "usage"},
-		{name: "version without v", args: []string{"0.1.0", serverRef, awsRef}, want: "invalid version"},
-		{name: "short version", args: []string{"v0.1", serverRef, awsRef}, want: "invalid version"},
-		{name: "build metadata", args: []string{"v0.1.0+meta", serverRef, awsRef}, want: "invalid version"},
-		{name: "empty prerelease", args: []string{"v0.1.0-", serverRef, awsRef}, want: "invalid version"},
-		{name: "server tag", args: []string{version, "ghcr.io/spotlane/spotlane-server:v0.1.0", awsRef}, want: "SERVER_IMAGE"},
-		{name: "server wrong repo", args: []string{version, strings.Replace(serverRef, "spotlane/", "other/", 1), awsRef}, want: "SERVER_IMAGE"},
-		{name: "server uppercase digest", args: []string{version, ref("A"), awsRef}, want: "SERVER_IMAGE"},
-		{name: "server short digest", args: []string{version, serverRef[:len(serverRef)-1], awsRef}, want: "SERVER_IMAGE"},
-		{name: "server tag and digest", args: []string{version, strings.Replace(serverRef, "@", ":v0.1.0@", 1), awsRef}, want: "SERVER_IMAGE"},
-		{name: "aws tag", args: []string{version, serverRef, "ghcr.io/spotlane/spotlane-server:v0.1.0-aws"}, want: "AWS_IMAGE"},
-		{name: "same digest", args: []string{version, serverRef, serverRef}, want: "different digests"},
+		{name: "version without v", args: []string{"0.1.0", serverRef, awsRef, builderRef}, want: "invalid version"},
+		{name: "short version", args: []string{"v0.1", serverRef, awsRef, builderRef}, want: "invalid version"},
+		{name: "build metadata", args: []string{"v0.1.0+meta", serverRef, awsRef, builderRef}, want: "invalid version"},
+		{name: "empty prerelease", args: []string{"v0.1.0-", serverRef, awsRef, builderRef}, want: "invalid version"},
+		{name: "server tag", args: []string{version, "ghcr.io/spotlane/spotlane-server:v0.1.0", awsRef, builderRef}, want: "SERVER_IMAGE"},
+		{name: "server wrong repo", args: []string{version, strings.Replace(serverRef, "spotlane/", "other/", 1), awsRef, builderRef}, want: "SERVER_IMAGE"},
+		{name: "server uppercase digest", args: []string{version, ref("A"), awsRef, builderRef}, want: "SERVER_IMAGE"},
+		{name: "server short digest", args: []string{version, serverRef[:len(serverRef)-1], awsRef, builderRef}, want: "SERVER_IMAGE"},
+		{name: "server tag and digest", args: []string{version, strings.Replace(serverRef, "@", ":v0.1.0@", 1), awsRef, builderRef}, want: "SERVER_IMAGE"},
+		{name: "aws tag", args: []string{version, serverRef, "ghcr.io/spotlane/spotlane-server:v0.1.0-aws", builderRef}, want: "AWS_IMAGE"},
+		{name: "three args", args: []string{version, serverRef, awsRef}, want: "usage"},
+		{name: "builder tag", args: []string{version, serverRef, awsRef, "ghcr.io/spotlane/spotlane-image-builder:v0.1.0"}, want: "BUILDER_IMAGE"},
+		{name: "builder is server image", args: []string{version, serverRef, awsRef, ref("e")}, want: "BUILDER_IMAGE"},
+		{name: "same digest", args: []string{version, serverRef, serverRef, builderRef}, want: "different digests"},
 		{name: "aws parameter missing", mutate: setAWS(strings.Replace(outputsOnly, "Outputs:\n  ServerSourceImage:\n    Value: !Ref ServerSourceImage\n", "", 1)), want: "ServerSourceImage must appear exactly once"},
 		{name: "aws parameter only in outputs", mutate: setAWS(outputsOnly), want: "ServerSourceImage must appear exactly once"},
 		{name: "aws already pinned", mutate: setAWS(pinnedAWS), want: "ServerSourceImage is already pinned"},
@@ -325,7 +354,7 @@ func TestPinReleaseRejects(t *testing.T) {
 			}
 			args := tc.args
 			if args == nil {
-				args = []string{version, serverRef, awsRef}
+				args = []string{version, serverRef, awsRef, builderRef}
 			}
 			out, err := pin(t, root, args...)
 			if err == nil {
@@ -396,7 +425,7 @@ func TestBundleInstallers(t *testing.T) {
 	writeFile(t, root, "deploy/gcp/terraform.tfvars", "image = \"x\"\n")
 	writeFile(t, root, "deploy/gcp/terraform.tfstate", "{}")
 	writeFile(t, root, "deploy/azure/.DS_Store", "x")
-	if out, err := pin(t, root, version, serverRef, awsRef); err != nil {
+	if out, err := pin(t, root, version, serverRef, awsRef, builderRef); err != nil {
 		t.Fatalf("pin-release failed: %v\n%s", err, out)
 	}
 
@@ -493,12 +522,18 @@ func TestBundleInstallersRequiresPins(t *testing.T) {
 		t.Fatalf("err=%v out=%s", err, out)
 	}
 
-	if out, err := pin(t, root, version, serverRef, awsRef); err != nil {
+	if out, err := pin(t, root, version, serverRef, awsRef, builderRef); err != nil {
 		t.Fatalf("pin-release failed: %v\n%s", err, out)
 	}
-	writeFile(t, root, bicepFile, strings.Replace(readFile(t, root, bicepFile), serverRef, ref("d"), 1))
+	pinned := readFile(t, root, bicepFile)
+	writeFile(t, root, bicepFile, strings.Replace(pinned, serverRef, ref("d"), 1))
 	out, err = run(t, root, "bundle-installers.sh", version, filepath.Join(t.TempDir(), "dist"))
 	if err == nil || !strings.Contains(out, "different images") {
+		t.Fatalf("err=%v out=%s", err, out)
+	}
+	writeFile(t, root, bicepFile, strings.Replace(pinned, builderRef, strings.Replace(builderRef, "eeee", "dddd", 1), 1))
+	out, err = run(t, root, "bundle-installers.sh", version, filepath.Join(t.TempDir(), "dist"))
+	if err == nil || !strings.Contains(out, "different image builders") {
 		t.Fatalf("err=%v out=%s", err, out)
 	}
 
