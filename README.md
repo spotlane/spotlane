@@ -33,6 +33,16 @@ jobs:
     runs-on: spotlane=${{ github.run_id }}/cpu=4/ram=16/arch=arm64
 ```
 
+Runners are interchangeable across clouds: image names such as `ubuntu24-full-arm64` resolve to
+each cloud's own build, so a job runs on any cloud and region the install manages. Add `cloud=`
+and `region=` to pin it, each taking one value or a comma-separated list:
+
+```yaml
+    runs-on: spotlane=${{ github.run_id }}/cpu=4/arch=arm64/cloud=gcp
+    runs-on: spotlane=${{ github.run_id }}/cpu=4/arch=arm64/cloud=aws,azure
+    runs-on: spotlane=${{ github.run_id }}/cpu=4/arch=arm64/cloud=aws/region=us-east-1,us-west-2
+```
+
 Existing RunsOn labels (`runs-on=${{ github.run_id }}/runner=2cpu-linux-x64`) work unchanged.
 
 ## CLI
