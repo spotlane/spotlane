@@ -49,16 +49,14 @@ type JobSpec struct {
 	Private bool     `json:"private,omitempty"`
 	Extras  []string `json:"extras,omitempty"`
 
-	Compat bool `json:"compat,omitempty"`
-
 	Unknown map[string]string `json:"unknown,omitempty"`
 }
 
-var ErrNotSpotlane = errors.New("labels: no spotlane or runs-on label")
+var ErrNotSpotlane = errors.New("labels: no spotlane label")
 
 func Find(jobLabels []string) (*JobSpec, error) {
 	for _, l := range jobLabels {
-		if strings.HasPrefix(l, "spotlane=") || strings.HasPrefix(l, "runs-on=") {
+		if strings.HasPrefix(l, "spotlane=") {
 			return Parse(l)
 		}
 	}
@@ -68,14 +66,14 @@ func Find(jobLabels []string) (*JobSpec, error) {
 func Parse(label string) (*JobSpec, error) {
 	segs := strings.Split(strings.TrimSpace(label), "/")
 	head, runID, ok := strings.Cut(segs[0], "=")
-	if !ok || (head != "spotlane" && head != "runs-on") {
+	if !ok || head != "spotlane" {
 		return nil, ErrNotSpotlane
 	}
 	if runID == "" {
 		return nil, fmt.Errorf("labels: %q has empty run id", label)
 	}
 
-	spec := &JobSpec{RunID: runID, Compat: head == "runs-on", Spot: SpotPreferred}
+	spec := &JobSpec{RunID: runID, Spot: SpotPreferred}
 	for _, seg := range segs[1:] {
 		if seg == "" {
 			continue
@@ -87,9 +85,6 @@ func Parse(label string) (*JobSpec, error) {
 		if err := spec.set(k, v); err != nil {
 			return nil, fmt.Errorf("labels: %s: %w", k, err)
 		}
-	}
-	if spec.Runner != "" && spec.Compat {
-		applyRunsOnDefaultRunner(spec)
 	}
 	return spec, nil
 }
@@ -138,31 +133,6 @@ func (s *JobSpec) set(k, v string) error {
 		s.Unknown[k] = v
 	}
 	return err
-}
-
-func applyRunsOnDefaultRunner(s *JobSpec) {
-	var cpu int
-	var osName, arch string
-	if n, _ := fmt.Sscanf(s.Runner, "%dcpu-%s", &cpu, &osName); n != 2 {
-		return
-	}
-	osName, arch, ok := strings.Cut(osName, "-")
-	if !ok {
-		return
-	}
-	a, err := ParseArch(arch)
-	if err != nil {
-		return
-	}
-	if s.CPU.Min == 0 {
-		s.CPU = Range{Min: cpu, Max: cpu}
-	}
-	if s.OS == "" {
-		s.OS = osName
-	}
-	if s.Arch == "" {
-		s.Arch = a
-	}
 }
 
 func parseRange(v string) (Range, error) {

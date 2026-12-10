@@ -63,10 +63,6 @@ runners:
 		t.Fatalf("resolved: %+v", spec)
 	}
 
-	compat, _ := labels.Parse("runs-on=1/runner=2cpu-linux-x64")
-	if err := cfg.Resolve(compat); err != nil {
-		t.Fatalf("RunsOn built-in should resolve: %v", err)
-	}
 	unknown, _ := labels.Parse("spotlane=1/runner=nope")
 	if err := cfg.Resolve(unknown); err == nil {
 		t.Fatal("expected unknown runner error")
