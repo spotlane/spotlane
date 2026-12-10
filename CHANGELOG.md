@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.3.0](https://github.com/spotlane/spotlane/compare/v0.2.2...v0.3.0) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* **labels:** jobs labelled runs-on=... are no longer handled.
+
+### Features
+
+* **agent:** print runner details in GitHub's "Set up job" step ([#23](https://github.com/spotlane/spotlane/issues/23)) ([46ed580](https://github.com/spotlane/spotlane/commit/46ed580f05cbfb1e6e5e4f1b39bd8f8dbcb9449a))
+
+
+### Bug Fixes
+
+* **labels:** accept only spotlane= job labels ([#19](https://github.com/spotlane/spotlane/issues/19)) ([e925769](https://github.com/spotlane/spotlane/commit/e92576903c4a485db02227fd71a0f02370d5b8be))
+
 ## [0.2.2](https://github.com/spotlane/spotlane/compare/v0.2.1...v0.2.2) (2026-12-10)
 
 
