@@ -49,14 +49,15 @@ start, 2 for invalid configuration).
    `finished{exitCode:-1, reason:"setup: …"}`. With a runner user, the work dir and everything in
    it are then `lchown`ed to that user through `os.Root` (symlinks are not followed, nothing
    outside the work dir is touched).
-6. Post `started`, then run `command[0]` with `command[1:]` in the work dir, as the runner user (a relative
+6. For GitHub Actions, write the runner's `.setup_info` (see [Set up job details](#set-up-job-details)).
+7. Post `started`, then run `command[0]` with `command[1:]` in the work dir, as the runner user (a relative
    `command[0]` containing a path separator resolves against the work dir). Runner stdout and
    stderr go to the agent's stdout and stderr, which the installer's service unit routes to the
    VM console and system log. On Unix the runner gets its own process group.
-7. Post `finished{exitCode}`. Reasons are the `agentapi.Reason*` constants: empty (normal exit),
+8. Post `finished{exitCode}`. Reasons are the `agentapi.Reason*` constants: empty (normal exit),
    `timeout`, `terminated` (agent got SIGTERM or interrupt), `exec: …` (could not start, exit code
    `agentapi.ExitNotStarted`).
-8. On `timeout` the runner group gets SIGTERM, then SIGKILL after 10 s, and the agent calls the
+9. On `timeout` the runner group gets SIGTERM, then SIGKILL after 10 s, and the agent calls the
    `Shutdowner` (`systemctl poweroff`, fallback `shutdown -h now`; `shutdown /s /t 0` on Windows).
 
 Telemetry: one `Sample` every 5 s (gopsutil: total CPU % clamped to 0–100, used/total memory, used bytes of the
@@ -70,6 +71,56 @@ the upper half of the current ceiling). Other 4xx are not retried. Every event c
 assigned once, so a retried event is idempotent on the server. Bootstrap retries for up to
 5 minutes, `started` 2 minutes, `finished` and `interrupted` 90 / 60 s, heartbeats 3 attempts,
 telemetry 3 attempts (2 on exit).
+
+## Set up job details
+
+The GitHub Actions runner prints machine details in the job's "Set up job" step. At job start
+(`JobExtension.InitializeJob` in actions/runner) it reads `<runner root>/.setup_info`, where the
+runner root is the parent of the directory holding `Runner.Listener` (the directory with
+`run.sh`). The file is a JSON array of `{"group": "...", "detail": "..."}`. Each entry with a
+non-empty `detail` is printed as a collapsible `##[group]` with one log line per `\n`; an empty
+`group` becomes "Machine Setup Info" and groups named `_internal_*` are not printed. A malformed
+file only prints a warning in the log. The runner reads the file once per job, so it must exist
+before `run.sh` starts.
+
+The agent writes the file just before it starts the runner, only for `ci: github` and only when
+the command's directory (or its parent) holds `bin/Runner.Listener`. It combines:
+
+- `Bootstrap.info` from the control plane: resolved spec, auto-size, price, expected run time,
+  placement reasons, attempt, queue time, UI link;
+- the cloud's metadata service (`cloud.Describer`): region, zone, instance type, instance ID and
+  spot or on-demand (AWS identity document and `instance-life-cycle`; GCP `zone`, `machine-type`
+  and `scheduling/provisioning-model`; Azure `compute`);
+- the host: vCPU count, total memory, size of the work dir filesystem, architecture;
+- `/etc/spotlane/image.json`, written by the image build: image name, version, build time,
+  Ubuntu and kernel versions;
+- the agent's own version.
+
+Metadata and host values win over control plane values; any source that fails is skipped and the
+file is still written. Control characters in values are replaced, so a value cannot start a new
+log line or workflow command. Tokens, the JIT config, environment variables and the identity
+document are never written. Failure to write the file is logged and does not fail the job.
+
+```
+Spotlane runner
+  Cloud:         aws us-east-1 (zone us-east-1b)
+  Instance:      m7g.large (spot), id i-0abc123
+  Hardware:      2 vCPU, 8 GiB RAM, arm64, 75 GiB disk
+  Price:         $0.0331/hour spot
+  Est. job cost: ~$0.0055 for an expected 10m run
+Spotlane job
+  Spec:            spotlane=9876543210/size=auto/cpu=2-4/ram=8+/arch=arm64/image=ubuntu24-full-arm64/spot=preferred
+  Sizing:          size=auto picked m7g.large
+  Why this runner: lowest expected cost of 14 matching offers (spot, interruption risk 0.4%)
+  Attempt:         2
+  Queue to runner: 42s
+  Details:         https://spotlane.example.com/jobs/acme/github/123
+Spotlane image
+  Image:          ubuntu24-full-arm64
+  Version:        20261209120000 (built 2026-12-09T12:00:00Z)
+  OS:             Ubuntu 24.04, kernel 6.8.0-1019-aws
+  Spotlane agent: 0.3.0
+```
 
 ## Runner user
 

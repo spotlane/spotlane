@@ -1,0 +1,9 @@
+{
+  "location": "westeurope",
+  "name": "octocat-runner-1",
+  "priority": "Spot",
+  "subscriptionId": "00000000-0000-0000-0000-000000000000",
+  "vmId": "02aab8a4-74ef-476e-8182-f6d2ba4166a6",
+  "vmSize": "Standard_D4ps_v5",
+  "zone": "2"
+}

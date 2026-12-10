@@ -86,6 +86,8 @@ func (f *fakeAWS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(fixture(f.t, "aws_identity_document.json")))
 	case "/latest/dynamic/instance-identity/signature":
 		w.Write([]byte(fixture(f.t, "aws_signature.txt")))
+	case "/latest/meta-data/instance-life-cycle":
+		w.Write([]byte("spot"))
 	case "/latest/meta-data/spot/instance-action":
 		if !f.instanceAction {
 			http.NotFound(w, r)
@@ -133,6 +135,12 @@ func (f *fakeGCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/computeMetadata/v1/instance/id":
 		w.Write([]byte("4520031799277581759"))
+	case "/computeMetadata/v1/instance/zone":
+		w.Write([]byte("projects/123456/zones/us-central1-a"))
+	case "/computeMetadata/v1/instance/machine-type":
+		w.Write([]byte("projects/123456/machineTypes/t2a-standard-4"))
+	case "/computeMetadata/v1/instance/scheduling/provisioning-model":
+		w.Write([]byte("STANDARD"))
 	case "/computeMetadata/v1/instance/service-accounts/default/identity":
 		f.lastQuery.Store(r.URL.Query())
 		if r.URL.Query().Get("audience") == "" {
@@ -197,6 +205,8 @@ func (f *fakeAzure) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Write([]byte("octocat-runner-1"))
+	case "/metadata/instance/compute":
+		w.Write([]byte(fixture(f.t, "azure_compute.json")))
 	case "/metadata/attested/document":
 		w.Write([]byte(fixture(f.t, "azure_attested.json")))
 	case "/metadata/scheduledevents":
