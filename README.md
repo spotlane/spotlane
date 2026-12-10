@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/spotlane-logo-dark.svg">
+    <img src="docs/brand/spotlane-logo-light.svg" alt="Spotlane" width="320">
+  </picture>
+</p>
+
 # Spotlane
 
 Ephemeral CI runners on the cheapest, fastest capacity across **AWS, GCP and Azure**, for
