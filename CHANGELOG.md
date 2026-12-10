@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.0](https://github.com/spotlane/spotlane/compare/v0.1.0...v0.2.0) (2026-12-10)
+
+
+### Features
+
+* **images:** build runner images in the operator's account ([#12](https://github.com/spotlane/spotlane/issues/12)) ([182ddeb](https://github.com/spotlane/spotlane/commit/182ddeb79d45299dfc861f156ad47332ca720f28))
+
+
+### Bug Fixes
+
+* **images:** upload binary after reboot and remove snaps in order ([#11](https://github.com/spotlane/spotlane/issues/11)) ([1eed9a7](https://github.com/spotlane/spotlane/commit/1eed9a74e317b904442284da4137eb4a4207865f))
+
 ## 0.1.0 (2026-12-09)
 
 
