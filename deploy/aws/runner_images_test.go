@@ -479,7 +479,7 @@ func TestRunnerImageBuildTrigger(t *testing.T) {
 
 	code := props(tpl, "ImageCopyFunction")["Code"].(map[string]any)["ZipFile"].(string)
 	del, kind, start := strings.Index(code, `if event["RequestType"] == "Delete":`), strings.Index(code, `"Custom::RunnerImageBuild"`), strings.Index(code, "codebuild.start_build(projectName=props[\"ProjectName\"])[")
-	if del < 0 || kind < 0 || start < 0 || !(del < kind && kind < start) {
+	if del < 0 || kind < 0 || start < 0 || del >= kind || kind >= start {
 		t.Error("the function must answer Delete with SUCCESS before it handles Custom::RunnerImageBuild by starting the build")
 	}
 	if seg := code[kind:]; strings.Contains(seg[:strings.Index(seg, "return")], "batch_get_builds") {
