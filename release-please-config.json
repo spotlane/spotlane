@@ -5,7 +5,6 @@
   "include-component-in-tag": false,
   "initial-version": "0.1.0",
   "bump-minor-pre-major": true,
-  "last-release-sha": "d150bffe8c7f599c2d6d39f4fb0056f4cfd35854",
   "draft": true,
   "force-tag-creation": true,
   "packages": {
