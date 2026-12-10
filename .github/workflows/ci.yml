@@ -141,3 +141,14 @@ jobs:
             echo "builder accepted an invalid cloud" >&2
             exit 1
           fi
+          mkdir -p stub
+          printf '#!/bin/sh\necho "stub packer $*"\nexit 3\n' > stub/packer
+          chmod +x stub/packer
+          if docker run --rm -v "$PWD/stub:/stub:ro" -e PATH="/stub:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            -e SPOTLANE_CLOUD=aws -e SPOTLANE_IMAGES=ubuntu24-full-x64 spotlane-image-builder:ci > build.log 2>&1; then
+            echo "builder reported success for a failed packer build" >&2
+            exit 1
+          fi
+          cat build.log
+          grep -q '^\[ubuntu24-full-x64\] stub packer build' build.log
+          grep -q 'build of ubuntu24-full-x64 failed' build.log
