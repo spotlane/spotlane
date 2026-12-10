@@ -907,3 +907,26 @@ func TestQueueSettings(t *testing.T) {
 		t.Errorf("FunctionResponseTypes = %v", esm["FunctionResponseTypes"])
 	}
 }
+
+func TestQueuePoliciesHaveOneResourcePerStatement(t *testing.T) {
+	tpl := loadTemplate(t)
+	seen := 0
+	for name, r := range tpl.Resources {
+		if r["Type"] != "AWS::SQS::QueuePolicy" {
+			continue
+		}
+		seen++
+		props := r["Properties"].(map[string]any)
+		if q := props["Queues"].([]any); len(q) != 1 {
+			t.Errorf("%s: %d queues, want 1", name, len(q))
+		}
+		for _, st := range props["PolicyDocument"].(map[string]any)["Statement"].([]any) {
+			if _, list := st.(map[string]any)["Resource"].([]any); list {
+				t.Errorf("%s: statement lists several resources; SQS accepts exactly one", name)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("queue policies: %d, want 2", seen)
+	}
+}
