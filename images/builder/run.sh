@@ -13,6 +13,14 @@ builder_tag="spotlane-builder"
 builder_value="installer"
 
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
+
+prefix() {
+  local line
+  while IFS= read -r line || [ -n "$line" ]; do
+    printf '[%s] %s\n' "$1" "$line"
+  done
+}
+
 die() { log "error: $*"; exit 1; }
 
 sha256() {
@@ -84,7 +92,7 @@ build_all() {
   local -a pids=() names=()
   for img in $images; do
     log "building $img on $cloud"
-    (build_one "$img" 2>&1 | sed -u "s/^/[$img] /") &
+    (build_one "$img" 2>&1 | prefix "$img") &
     pids+=("$!")
     names+=("$img")
   done
