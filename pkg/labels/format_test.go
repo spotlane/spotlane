@@ -28,7 +28,7 @@ func TestLabelRoundTrip(t *testing.T) {
 }
 
 func TestLabelMinimal(t *testing.T) {
-	s := JobSpec{RunID: "1", Compat: true}
+	s := JobSpec{RunID: "1"}
 	if got := s.Label(); got != "spotlane=1" {
 		t.Fatalf("Label() = %q", got)
 	}
