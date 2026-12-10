@@ -153,9 +153,6 @@ func (c *Config) Resolve(spec *labels.JobSpec) error {
 	}
 	r, ok := c.Runners[spec.Runner]
 	if !ok {
-		if spec.Compat && spec.CPU.Min > 0 {
-			return nil
-		}
 		return fmt.Errorf("config: unknown runner %q", spec.Runner)
 	}
 	if spec.CPU == (labels.Range{}) {

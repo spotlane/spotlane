@@ -17,7 +17,7 @@ your accounts, so you can audit it.
 | Path | What |
 |---|---|
 | `cmd/spotlane` | CLI: import `runs-on.yml`, validate config, create the GitHub App |
-| `pkg/labels` | Job label syntax (`spotlane=` and RunsOn-compatible `runs-on=`) |
+| `pkg/labels` | Job label syntax (`spotlane=`) |
 | `pkg/config` | `spotlane.yml` schema, validation, RunsOn importer |
 | `pkg/ci` | CI job model; GitHub App manifest |
 | `deploy/` | Installers and GitHub App manifest |
@@ -43,7 +43,9 @@ and `region=` to pin it, each taking one value or a comma-separated list:
     runs-on: spotlane=${{ github.run_id }}/cpu=4/arch=arm64/cloud=aws/region=us-east-1,us-west-2
 ```
 
-Existing RunsOn labels (`runs-on=${{ github.run_id }}/runner=2cpu-linux-x64`) work unchanged.
+Only `spotlane=` labels are picked up. Jobs labelled for other runner products, such as RunsOn's
+`runs-on=`, are left alone, so both can run in the same organization. To migrate, convert
+`runs-on.yml` with `spotlane import runs-on` and rename the labels to `spotlane=`.
 
 ## CLI
 

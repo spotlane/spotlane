@@ -24,18 +24,9 @@ func TestParse(t *testing.T) {
 			want:  JobSpec{RunID: "1", Spot: SpotPreferred, CPU: Range{Min: 16}},
 		},
 		{
-			label: "runs-on=999/runner=1cpu-linux-arm64/private=true/extras=s3-cache+tmpfs",
-			want: JobSpec{RunID: "999", Compat: true, Spot: SpotPreferred, Runner: "1cpu-linux-arm64",
-				CPU: Range{1, 1}, OS: "linux", Arch: ArchARM64, Private: true, Extras: []string{"s3-cache", "tmpfs"}},
-		},
-		{
-			label: "runs-on=7/runner=8cpu-linux-x64/volume=200gb:gp3:500mbs:4000iops/spot=false",
-			want: JobSpec{RunID: "7", Compat: true, Spot: SpotDisabled, Runner: "8cpu-linux-x64",
-				CPU: Range{8, 8}, OS: "linux", Arch: ArchX64, DiskGiB: 200},
-		},
-		{
-			label: "runs-on=7/runner=memory-optimized-arm64",
-			want:  JobSpec{RunID: "7", Compat: true, Spot: SpotPreferred, Runner: "memory-optimized-arm64"},
+			label: "spotlane=7/runner=big/volume=200gb:gp3:500mbs:4000iops/private=true/extras=s3-cache+tmpfs",
+			want: JobSpec{RunID: "7", Spot: SpotPreferred, Runner: "big", DiskGiB: 200, Private: true,
+				Extras: []string{"s3-cache", "tmpfs"}},
 		},
 	}
 	for _, tt := range tests {
@@ -52,7 +43,7 @@ func TestParse(t *testing.T) {
 }
 
 func TestParseErrors(t *testing.T) {
-	for _, l := range []string{"ubuntu-latest", "spotlane=", "spotlane=1/cpu", "spotlane=1/cpu=8-2", "spotlane=1/arch=sparc"} {
+	for _, l := range []string{"ubuntu-latest", "spotlane=", "spotlane=1/cpu", "spotlane=1/cpu=8-2", "spotlane=1/arch=sparc", "runs-on=1/runner=2cpu-linux-x64", "runs-on=1/cpu=2"} {
 		if _, err := Parse(l); err == nil {
 			t.Errorf("%q: expected error", l)
 		}
@@ -64,7 +55,9 @@ func TestFind(t *testing.T) {
 	if err != nil || spec.RunID != "5" {
 		t.Fatalf("got %+v, %v", spec, err)
 	}
-	if _, err := Find([]string{"ubuntu-latest"}); err != ErrNotSpotlane {
-		t.Fatalf("want ErrNotSpotlane, got %v", err)
+	for _, ls := range [][]string{{"ubuntu-latest"}, {"self-hosted", "runs-on=5/runner=2cpu-linux-x64"}} {
+		if _, err := Find(ls); err != ErrNotSpotlane {
+			t.Fatalf("%v: want ErrNotSpotlane, got %v", ls, err)
+		}
 	}
 }
