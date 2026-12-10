@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/spotlane/spotlane/compare/v0.2.0...v0.2.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **images:** scope builder ignore file to its Dockerfile ([#14](https://github.com/spotlane/spotlane/issues/14)) ([3ea7c36](https://github.com/spotlane/spotlane/commit/3ea7c368169f5f5dd1e72cad57c62b8ea3b42c57))
+
 ## [0.2.0](https://github.com/spotlane/spotlane/compare/v0.1.0...v0.2.0) (2026-12-10)
 
 
