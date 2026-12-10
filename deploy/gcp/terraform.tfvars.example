@@ -5,10 +5,12 @@ runner_regions = {
   "us-central1" = "10.80.0.0/20"
 }
 
-runner_images = {
-  "ubuntu24-full-x64"   = "projects/example-project/global/images/spotlane-ubuntu24-x64"
-  "ubuntu24-full-arm64" = "projects/example-project/global/images/spotlane-ubuntu24-arm64"
-}
+runner_image_build          = true
+runner_image_build_images   = ["ubuntu24-full-x64", "ubuntu24-full-arm64"]
+runner_image_build_schedule = "0 3 * * 0"
+runner_image_keep           = 3
+
+runner_images = {}
 
 github = {
   app_id = 123456

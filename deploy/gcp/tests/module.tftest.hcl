@@ -9,8 +9,9 @@ mock_provider "google-beta" {
 mock_provider "random" {}
 
 variables {
-  project_id = "example-ci"
-  image      = "ghcr.io/spotlane/spotlane-server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  project_id           = "example-ci"
+  image                = "ghcr.io/spotlane/spotlane-server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  runner_image_builder = "ghcr.io/spotlane/spotlane-image-builder@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   runner_images = {
     "ubuntu24-full-x64" = "projects/example-ci/global/images/spotlane-ubuntu24-x64"
   }

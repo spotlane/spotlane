@@ -32,6 +32,20 @@ run "pinned_image_default" {
   }
 }
 
+run "pinned_image_builder_default" {
+  command = plan
+
+  assert {
+    condition     = can(regex("^ghcr\\.io/spotlane/spotlane-image-builder@sha256:[0-9a-f]{64}$", var.runner_image_builder))
+    error_message = "a release bundle must default runner_image_builder to the released GHCR digest"
+  }
+
+  assert {
+    condition     = var.runner_image_build && google_cloud_run_v2_job.builder[local.build_region].template[0].template[0].containers[0].image == var.runner_image_builder
+    error_message = "a release bundle builds runner images with the pinned builder by default"
+  }
+}
+
 run "pinned_image_through_mirror" {
   command = plan
 

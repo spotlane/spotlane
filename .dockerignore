@@ -1,0 +1,6 @@
+*
+!images/packer
+!images/scripts
+!images/vars
+!images/builder/run.sh
+!dist/build

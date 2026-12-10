@@ -23,8 +23,10 @@ verification) is [`docs/RELEASE_PLAN.md`](docs/RELEASE_PLAN.md).
    - uploads everything to the draft release;
    - dispatches `release.yml` in `spotlane/spotlane-server` with `version=vX.Y.Z`.
 4. The server workflow builds, pushes and signs `ghcr.io/spotlane/spotlane-server:vX.Y.Z` and
-   `:vX.Y.Z-aws`, then, in a checkout of this repository at the tag, runs
-   `deploy/scripts/pin-release.sh vX.Y.Z <server@sha256:...> <aws@sha256:...>` and
+   `:vX.Y.Z-aws`, and `ghcr.io/spotlane/spotlane-image-builder:vX.Y.Z` from
+   `images/builder/Dockerfile` with the release's verified linux binaries, then, in a checkout of
+   this repository at the tag, runs
+   `deploy/scripts/pin-release.sh vX.Y.Z <server@sha256:...> <aws@sha256:...> <builder@sha256:...>` and
    `deploy/scripts/bundle-installers.sh vX.Y.Z dist/`, uploads the installer bundles and
    `installers-checksums.txt` to the draft release and publishes it.
 
@@ -52,8 +54,13 @@ verification) is [`docs/RELEASE_PLAN.md`](docs/RELEASE_PLAN.md).
 | `deploy/gcp/variables.tf` | `variable "image"` `default` = the server image digest |
 | `deploy/azure/main.bicep` | `param serverImage` default = the server image digest |
 | `deploy/azure/azuredeploy.json` | `parameters.serverImage.defaultValue` = the server image digest |
+| `deploy/aws/template.yaml` | `Parameters.RunnerImageBuilderSourceImage.Default` = the builder image digest |
+| `deploy/gcp/variables.tf` | `variable "runner_image_builder"` `default` = the builder image digest |
+| `deploy/azure/main.bicep` | `param runnerImageBuilder` default = the builder image digest |
+| `deploy/azure/azuredeploy.json` | `parameters.runnerImageBuilder.defaultValue` = the builder image digest |
 
-Image references must look like `ghcr.io/spotlane/spotlane-server@sha256:<64 hex>`.
+Server references must look like `ghcr.io/spotlane/spotlane-server@sha256:<64 hex>`, the builder
+reference like `ghcr.io/spotlane/spotlane-image-builder@sha256:<64 hex>`.
 
 ## Secrets
 
@@ -88,9 +95,9 @@ repositories").
 1. Create the GitHub App above and generate a private key.
 2. Install it on `spotlane/spotlane` and `spotlane/spotlane-server`.
 3. Add `RELEASE_APP_CLIENT_ID` and `RELEASE_APP_PRIVATE_KEY` as Actions secrets in both repositories.
-4. After the first server release pushes `ghcr.io/spotlane/spotlane-server`, open the package
-   settings in the organization and change its visibility to **Public** (a package is private
-   when first published).
+4. After the first server release pushes `ghcr.io/spotlane/spotlane-server` and
+   `ghcr.io/spotlane/spotlane-image-builder`, open each package's settings in the organization
+   and change its visibility to **Public** (a package is private when first published).
 
 ## Reproducing a build
 

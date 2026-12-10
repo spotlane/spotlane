@@ -71,6 +71,36 @@ Build sequence (`packer/build.pkr.hcl`):
 8. Azure only: `waagent -force -deprovision+user` (generalize).
 9. `manifest` post-processor appends to `build/manifest.json`.
 
+## In-account builds
+
+Installers build these images in the operator's own account; Spotlane hosts no runner images.
+Each release publishes `ghcr.io/spotlane/spotlane-image-builder` (linux/amd64): Packer 1.16.3
+with the pinned plugins, these templates, the release's linux `spotlane` binaries, the AWS CLI
+and the Azure CLI. `deploy/scripts/pin-release.sh` pins its digest into every installer, next
+to the server image.
+
+| Cloud | Runs in | Starts on install/upgrade | Weekly rebuild | Reference the server uses |
+|---|---|---|---|---|
+| GCP | Cloud Run job | `start_execution_token` from the builder digest | Cloud Scheduler | image family `projects/P/global/images/family/spotlane-<image>` |
+| AWS | CodeBuild project | custom resource calling `StartBuild` | EventBridge Scheduler | SSM parameter `<prefix>images/<image>` |
+| Azure | Container Apps job | deployment script running `az containerapp job start` | job cron trigger | gallery image definition id (latest version) |
+
+`builder/run.sh` is the entry point. It builds every image in `SPOTLANE_IMAGES` in parallel,
+publishes the AWS SSM parameters, and prunes older images it built itself (label/tag
+`spotlane-builder=installer`), keeping `SPOTLANE_KEEP` (default 3) per image. Inputs:
+
+| Variable | Meaning |
+|---|---|
+| `SPOTLANE_CLOUD` | `aws`, `gcp` or `azure` |
+| `SPOTLANE_IMAGES` | space-separated image names, default `ubuntu24-full-x64 ubuntu24-full-arm64` |
+| `SPOTLANE_KEEP` | images kept per name |
+| `SPOTLANE_AWS_PARAMETER_PREFIX` | SSM path for the AMI parameters, default `/spotlane/images` |
+| `PKR_VAR_<name>` | any Packer variable from `packer/variables.pkr.hcl` |
+
+Packer's azure-arm managed identity support only talks to the VM metadata endpoint, which
+Container Apps does not provide (hashicorp/packer-plugin-azure#411). On Azure the script signs
+the Azure CLI in with the job's identity (`az login --identity`) and Packer uses CLI auth.
+
 ## Base images
 
 | Cloud | Reference | Source |

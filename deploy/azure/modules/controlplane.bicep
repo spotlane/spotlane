@@ -893,3 +893,4 @@ output keyVaultName string = vault.name
 output adminTokenSecretName string = secretNames.adminToken
 output oidcRedirectUri string = '${url}/auth/callback'
 output containerAppName string = app.name
+output environmentId string = environment.id

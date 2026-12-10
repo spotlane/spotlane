@@ -137,11 +137,45 @@ param adminPrincipalType string = 'User'
 @description('SSH public key for the runner admin account (password auth is disabled; runners have no inbound access).')
 param runnerSshPublicKey string
 
-@description('Runner image reference for x64 jobs (Publisher:Offer:Sku:Version or a gallery image id). Must contain /usr/local/bin/spotlane.')
+@description('Runner image reference for x64 jobs (Publisher:Offer:Sku:Version or a gallery image id). Must contain /usr/local/bin/spotlane. Empty with runnerImageBuild = the built gallery image.')
 param runnerImageX64 string = ''
 
-@description('Runner image reference for arm64 jobs.')
+@description('Runner image reference for arm64 jobs. Empty with runnerImageBuild = the built gallery image.')
 param runnerImageArm64 string = ''
+
+@description('spotlane-image-builder container image that builds the runner images, e.g. ghcr.io/spotlane/spotlane-image-builder@sha256:<digest>.')
+param runnerImageBuilder string
+
+@description('Build runner images in this subscription (Compute Gallery + scheduled Container Apps job). false: set runnerImageX64 and/or runnerImageArm64.')
+param runnerImageBuild bool = true
+
+@description('Start the image build job during deployment when runnerImageBuilder or the image list changes (deployment script, needs Microsoft.ContainerInstance). false: start it manually.')
+param runnerImageBuildOnDeploy bool = true
+
+@description('Cron expression (UTC) for the scheduled rebuild.')
+param runnerImageBuildSchedule string = '0 3 * * 0'
+
+@minValue(1)
+@maxValue(20)
+@description('Gallery image versions kept per image; older ones are deleted after each build.')
+param runnerImageKeep int = 3
+
+@minLength(1)
+@allowed([
+  'ubuntu24-full-x64'
+  'ubuntu24-full-arm64'
+])
+@description('Runner images to build.')
+param runnerImageBuildImages array = [
+  'ubuntu24-full-x64'
+  'ubuntu24-full-arm64'
+]
+
+@description('Resource group of the Compute Gallery with the built runner images.')
+param runnerImageResourceGroupName string = '${prefix}-images'
+
+@description('Resource group the image builder creates its temporary build VMs in. Use it for nothing else: the builder is Contributor on it.')
+param runnerImageBuildResourceGroupName string = '${prefix}-image-build'
 
 @allowed([
   'StandardSSD_LRS'
@@ -179,6 +213,24 @@ param enableLogs bool = true
 
 var suffix = take(uniqueString(subscription().id, controlPlaneResourceGroupName), 8)
 
+var galleryName = '${replace(prefix, '-', '_')}_images'
+var imageBuildJobName = '${prefix}-image-build'
+var builtImages = runnerImageBuild ? runnerImageBuildImages : []
+var galleryImageIds = toObject(
+  builtImages,
+  img => img,
+  img =>
+    '${subscription().id}/resourceGroups/${runnerImageResourceGroupName}/providers/Microsoft.Compute/galleries/${galleryName}/images/${img}'
+)
+var runnerImageX64Ref = empty(runnerImageX64) ? (galleryImageIds[?'ubuntu24-full-x64'] ?? '') : runnerImageX64
+var runnerImageArm64Ref = empty(runnerImageArm64) ? (galleryImageIds[?'ubuntu24-full-arm64'] ?? '') : runnerImageArm64
+var runnerImageRefs = empty(runnerImageX64Ref) && empty(runnerImageArm64Ref)
+  ? fail('No runner image: set runnerImageX64 and/or runnerImageArm64, or set runnerImageBuild=true.')
+  : {
+      x64: runnerImageX64Ref
+      arm64: runnerImageArm64Ref
+    }
+
 resource cpRg 'Microsoft.Resources/resourceGroups@2024-03-01' = {
   name: controlPlaneResourceGroupName
   location: location
@@ -186,6 +238,16 @@ resource cpRg 'Microsoft.Resources/resourceGroups@2024-03-01' = {
 
 resource runnerRg 'Microsoft.Resources/resourceGroups@2024-03-01' = {
   name: runnerResourceGroupName
+  location: runnerLocation
+}
+
+resource imagesRg 'Microsoft.Resources/resourceGroups@2024-03-01' = if (runnerImageBuild) {
+  name: runnerImageResourceGroupName
+  location: runnerLocation
+}
+
+resource imageBuildRg 'Microsoft.Resources/resourceGroups@2024-03-01' = if (runnerImageBuild) {
+  name: runnerImageBuildResourceGroupName
   location: runnerLocation
 }
 
@@ -270,8 +332,8 @@ module controlPlane 'modules/controlplane.bicep' = {
     runnerResourceGroupName: runnerRg.name
     runnerSubnetId: runners.outputs.subnetId
     runnerSshPublicKey: runnerSshPublicKey
-    runnerImageX64: runnerImageX64
-    runnerImageArm64: runnerImageArm64
+    runnerImageX64: runnerImageRefs.x64
+    runnerImageArm64: runnerImageRefs.arm64
     runnerOsDiskType: runnerOsDiskType
     azureCaPem: azureCaPem
     maxReplicas: maxReplicas
@@ -288,6 +350,52 @@ module runnerRbac 'modules/runner-rbac.bicep' = {
     principalId: controlPlane.outputs.serverPrincipalId
     roleNameSuffix: controlPlaneResourceGroupName
   }
+}
+
+module images 'modules/images.bicep' = if (runnerImageBuild) {
+  name: 'spotlane-images'
+  scope: imagesRg
+  params: {
+    location: runnerLocation
+    prefix: prefix
+    galleryName: galleryName
+    images: builtImages
+    serverPrincipalId: controlPlane.outputs.serverPrincipalId
+  }
+}
+
+module imageBuildRbac 'modules/image-build-rbac.bicep' = if (runnerImageBuild) {
+  name: 'spotlane-image-build-rbac'
+  scope: imageBuildRg
+  params: {
+    principalId: images!.outputs.builderPrincipalId
+  }
+}
+
+module imageBuilder 'modules/image-builder.bicep' = if (runnerImageBuild) {
+  name: 'spotlane-image-builder'
+  scope: cpRg
+  params: {
+    location: location
+    prefix: prefix
+    suffix: suffix
+    jobName: imageBuildJobName
+    environmentId: controlPlane.outputs.environmentId
+    builderImage: runnerImageBuilder
+    builderIdentityId: images!.outputs.builderIdentityId
+    builderClientId: images!.outputs.builderClientId
+    images: builtImages
+    keep: runnerImageKeep
+    schedule: runnerImageBuildSchedule
+    buildLocation: runnerLocation
+    buildResourceGroupName: imageBuildRg.name
+    galleryResourceGroupName: imagesRg.name
+    galleryName: images!.outputs.galleryName
+    startOnDeploy: runnerImageBuildOnDeploy
+  }
+  dependsOn: [
+    imageBuildRbac
+  ]
 }
 
 resource computeReaderAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
@@ -308,3 +416,7 @@ output containerAppName string = controlPlane.outputs.containerAppName
 output controlPlaneResourceGroup string = cpRg.name
 output runnerResourceGroup string = runnerRg.name
 output serverIdentityPrincipalId string = controlPlane.outputs.serverPrincipalId
+output runnerImageBuildJobName string = runnerImageBuild ? imageBuilder!.outputs.jobName : ''
+output runnerImageBuildCommand string = runnerImageBuild ? 'az containerapp job start -n ${imageBuildJobName} -g ${cpRg.name}' : ''
+output runnerImageGalleryImageIds object = galleryImageIds
+output runnerImageResourceGroup string = runnerImageBuild ? runnerImageResourceGroupName : ''

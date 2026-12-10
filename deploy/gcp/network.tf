@@ -25,7 +25,7 @@ moved {
 }
 
 resource "google_compute_router" "runners" {
-  for_each = var.runner_nat && !local.shared_vpc ? var.runner_regions : {}
+  for_each = local.nat_regions
 
   name    = "${var.name}-runners-${each.key}"
   region  = each.key

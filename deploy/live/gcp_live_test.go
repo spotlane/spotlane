@@ -367,6 +367,7 @@ func writeTFVars(t *testing.T, module string, e gcpEnv, name string) {
 		"deletion_protection":       false,
 		"runner_regions":            map[string]string{e.region: "10.80.0.0/20"},
 		"runner_images":             map[string]string{"ubuntu24-full-x64": e.runnerImage},
+		"runner_image_build":        false,
 		"github":                    map[string]any{"app_id": e.appID},
 		"ci_secrets_version":        1,
 	}

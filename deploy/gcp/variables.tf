@@ -119,8 +119,9 @@ variable "runner_external_ip" {
 }
 
 variable "runner_images" {
-  description = "Runner image name (as used in job labels, e.g. ubuntu24-full-x64) to Compute Engine image reference."
+  description = "Runner image name (as used in job labels, e.g. ubuntu24-full-x64) to Compute Engine image reference. With runner_image_build, each built image defaults to its image family in project_id and entries here override it."
   type        = map(string)
+  default     = {}
 }
 
 variable "runner_disk_type" {
@@ -418,4 +419,97 @@ variable "runner_nat_addresses" {
     ])]))
     error_message = "Each runner_nat_addresses value must be a non-empty list of projects/PROJECT/regions/REGION/addresses/NAME (optionally the https self-link) with REGION equal to its key."
   }
+}
+
+variable "runner_image_build" {
+  description = "Build the runner images in project_id with the image builder job: on install, whenever runner_image_builder or runner_image_build_images changes, and on runner_image_build_schedule. False leaves runner images to you through runner_images."
+  type        = bool
+  default     = true
+}
+
+variable "runner_image_builder" {
+  description = "spotlane-image-builder container image, pinned by digest (REGISTRY/PATH@sha256:...). Release bundles set the default to the released image; a new value starts a build on apply."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.runner_image_builder == "" || can(regex("^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$", var.runner_image_builder))
+    error_message = "runner_image_builder must be pinned by digest, e.g. ghcr.io/spotlane/spotlane-image-builder@sha256:<64 hex>."
+  }
+}
+
+variable "runner_image_build_images" {
+  description = "Runner images the builder job builds. Each one is published to the image family spotlane-<name> in project_id."
+  type        = list(string)
+  default     = ["ubuntu24-full-x64", "ubuntu24-full-arm64"]
+
+  validation {
+    condition     = length(var.runner_image_build_images) > 0 && length(distinct(var.runner_image_build_images)) == length(var.runner_image_build_images) && alltrue([for i in var.runner_image_build_images : can(regex("^ubuntu(22|24)-full-(x64|arm64)$", i))])
+    error_message = "runner_image_build_images must be a non-empty list of distinct names out of ubuntu24-full-x64, ubuntu24-full-arm64, ubuntu22-full-x64 and ubuntu22-full-arm64."
+  }
+}
+
+variable "runner_image_build_schedule" {
+  description = "Cron schedule (UTC) of the periodic rebuild that picks up Ubuntu security fixes. Null turns the periodic rebuild off."
+  type        = string
+  default     = "0 3 * * 0"
+
+  validation {
+    condition     = var.runner_image_build_schedule == null ? true : can(regex("^\\S+( \\S+){4}$", var.runner_image_build_schedule))
+    error_message = "runner_image_build_schedule must be a five-field cron expression, e.g. 0 3 * * 0."
+  }
+}
+
+variable "runner_image_keep" {
+  description = "Builder-made images kept per runner image; older ones are deleted after each build."
+  type        = number
+  default     = 3
+
+  validation {
+    condition     = var.runner_image_keep >= 1 && floor(var.runner_image_keep) == var.runner_image_keep
+    error_message = "runner_image_keep must be a whole number of at least 1."
+  }
+}
+
+variable "runner_image_build_zone" {
+  description = "Zone of the build VMs, in a runner region. Null uses zone b of region when region is a runner region, otherwise of the first runner region. arm64 builds need a zone with T2A machines."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.runner_image_build_zone == null ? true : can(regex("^[a-z]+-[a-z]+[0-9]+-[a-z]$", var.runner_image_build_zone))
+    error_message = "runner_image_build_zone must be a zone name such as us-central1-b."
+  }
+}
+
+variable "runner_image_build_machine_types" {
+  description = "Machine type of the build VM per architecture."
+  type = object({
+    x64   = optional(string, "e2-standard-2")
+    arm64 = optional(string, "t2a-standard-2")
+  })
+  default = {}
+}
+
+variable "runner_image_storage_locations" {
+  description = "Cloud Storage locations of the built images. Null stores them in the build region."
+  type        = list(string)
+  default     = null
+
+  validation {
+    condition     = var.runner_image_storage_locations == null ? true : length(var.runner_image_storage_locations) > 0
+    error_message = "runner_image_storage_locations must not be empty."
+  }
+}
+
+variable "runner_image_build_os_login" {
+  description = "Connect to the build VMs with OS Login instead of instance metadata SSH keys. Needed under constraints/compute.requireOsLogin."
+  type        = bool
+  default     = false
+}
+
+variable "runner_image_build_shielded_vm" {
+  description = "Build on Shielded VMs (Secure Boot, vTPM, integrity monitoring). Needed under constraints/compute.requireShieldedVm."
+  type        = bool
+  default     = false
 }

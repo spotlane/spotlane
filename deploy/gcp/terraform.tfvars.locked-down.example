@@ -10,8 +10,15 @@ runner_subnetworks = {
 
 runner_image_projects = ["image-project"]
 
+runner_image_build             = true
+runner_image_build_images      = ["ubuntu24-full-x64"]
+runner_image_build_zone        = "europe-west3-b"
+runner_image_storage_locations = ["europe-west3"]
+runner_image_build_os_login    = true
+runner_image_build_shielded_vm = true
+
 runner_images = {
-  "ubuntu24-full-x64" = "projects/image-project/global/images/spotlane-ubuntu24-x64"
+  "ubuntu22-full-x64" = "projects/image-project/global/images/family/spotlane-ubuntu22-full-x64"
 }
 
 secret_replica_locations = ["europe-west3"]

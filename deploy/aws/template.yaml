@@ -15,6 +15,8 @@ Metadata:
         Parameters: [OidcIssuer, OidcClientId, OidcConfidentialClient, OidcAllowedEmails, OidcAllowedDomains, OidcAllowedGroups]
       - Label: { default: Runner VMs }
         Parameters: [RunnerImageArm64, RunnerImageX64, RunnerImageParameterPrefix, PricingRegion, CreateSpotServiceLinkedRole]
+      - Label: { default: Runner images }
+        Parameters: [RunnerImageBuild, RunnerImageBuilderSourceImage, RunnerImageBuildSchedule, RunnerImageKeep, RunnerImageBuildSubnetId]
       - Label: { default: Runner network }
         Parameters: [ExistingSubnetMap, ExistingSecurityGroupIds, VpcCidr, AvailabilityZoneCount]
     ParameterLabels:
@@ -22,6 +24,8 @@ Metadata:
       ServerImageUri: { default: "Override: server image already in private ECR, this Region; empty copies ServerSourceImage" }
       ExistingSubnetMap: { default: "Existing subnets (az=subnet-id,...); empty creates a VPC" }
       OidcIssuer: { default: "OIDC issuer URL; empty means admin token only" }
+      RunnerImageBuild: { default: "Build runner images in this account (on install, upgrade and schedule)" }
+      RunnerImageBuildSubnetId: { default: "Override: subnet for the image build VM; required with ExistingSubnetMap" }
 
 Parameters:
   ServerSourceImage:
@@ -103,18 +107,44 @@ Parameters:
     AllowedPattern: '^$|^[^\s,"\\]([^,"\\]*[^\s,"\\])?(,[^\s,"\\]([^,"\\]*[^\s,"\\])?)*$'
   RunnerImageArm64:
     Type: String
-    Description: Runner image for arm64 jobs, an AMI ID (ami-...) or a Systems Manager parameter name that resolves to one.
-    AllowedPattern: '^(ami-[0-9a-f]{8,17}|resolve:ssm:[A-Za-z0-9_.\-/:]+|/[A-Za-z0-9_.\-/:]+)$'
+    Default: ""
+    Description: Runner image for arm64 jobs, an AMI ID (ami-...) or a Systems Manager parameter name that resolves to one. Empty uses the image this stack builds (RunnerImageBuild).
+    AllowedPattern: '^$|^(ami-[0-9a-f]{8,17}|resolve:ssm:[A-Za-z0-9_.\-/:]+|/[A-Za-z0-9_.\-/:]+)$'
   RunnerImageX64:
     Type: String
     Default: ""
-    Description: Runner image for x64 jobs (optional), same format as RunnerImageArm64.
+    Description: Runner image for x64 jobs, same format as RunnerImageArm64. Empty uses the image this stack builds, or no x64 image when RunnerImageBuild is false.
     AllowedPattern: '^$|^(ami-[0-9a-f]{8,17}|resolve:ssm:[A-Za-z0-9_.\-/:]+|/[A-Za-z0-9_.\-/:]+)$'
   RunnerImageParameterPrefix:
     Type: String
     Default: /spotlane/
     Description: Systems Manager parameter path prefix the control plane may resolve runner images from (in addition to public /aws/service/ parameters).
     AllowedPattern: '^/[A-Za-z0-9_.\-/]*$'
+  RunnerImageBuild:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: true builds the runner AMIs in this account with Packer (CodeBuild), on stack create, on every builder image change and on RunnerImageBuildSchedule, and publishes them as <RunnerImageParameterPrefix>images/<image> parameters. false requires RunnerImageArm64.
+  RunnerImageBuilderSourceImage:
+    Type: String
+    Description: spotlane-image-builder image (linux/amd64, or an index that contains it) in a public registry, by digest. The stack copies it into its own private ECR repository. Ignored when RunnerImageBuild is false.
+    AllowedPattern: '^$|^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+@sha256:[a-f0-9]{64}$'
+  RunnerImageBuildSchedule:
+    Type: String
+    Default: cron(0 3 ? * SUN *)
+    Description: EventBridge Scheduler expression (UTC) for the periodic rebuild that picks up OS security updates. Empty disables the periodic rebuild.
+    AllowedPattern: '^$|^(cron|rate)\([^()]+\)$'
+  RunnerImageKeep:
+    Type: Number
+    Default: 3
+    MinValue: 1
+    MaxValue: 20
+    Description: Images the build keeps per runner image; older AMIs and their snapshots built by this stack are deleted.
+  RunnerImageBuildSubnetId:
+    Type: String
+    Default: ""
+    Description: Subnet for the temporary Packer build VM. It must assign a public IPv4 address on launch and route to an internet gateway (the build connects over SSH from CodeBuild). Empty uses the first created subnet; required with ExistingSubnetMap.
+    AllowedPattern: '^$|^subnet-[0-9a-f]+$'
   PricingRegion:
     Type: String
     Default: us-east-1
@@ -155,14 +185,33 @@ Rules:
         AssertDescription: OidcClientId is required when OidcIssuer is set.
       - Assert: !Not [!And [!Equals [!Ref OidcAllowedEmails, ""], !Equals [!Ref OidcAllowedDomains, ""], !Equals [!Ref OidcAllowedGroups, ""]]]
         AssertDescription: Set at least one of OidcAllowedEmails, OidcAllowedDomains or OidcAllowedGroups when OidcIssuer is set.
+  RunnerImageWithoutBuild:
+    RuleCondition: !Equals [!Ref RunnerImageBuild, "false"]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref RunnerImageArm64, ""]]
+        AssertDescription: RunnerImageArm64 is required when RunnerImageBuild is false.
+  RunnerImageBuildInputs:
+    RuleCondition: !Equals [!Ref RunnerImageBuild, "true"]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref RunnerImageBuilderSourceImage, ""]]
+        AssertDescription: Set RunnerImageBuilderSourceImage (the release's image builder) or set RunnerImageBuild to false.
+      - Assert: !Or [!Equals [!Ref ExistingSubnetMap, ""], !Not [!Equals [!Ref RunnerImageBuildSubnetId, ""]]]
+        AssertDescription: With ExistingSubnetMap, set RunnerImageBuildSubnetId to a subnet that assigns public IPv4 addresses and routes to an internet gateway, or set RunnerImageBuild to false.
 
 Conditions:
   UseServerImageOverride: !Not [!Equals [!Ref ServerImageUri, ""]]
   CopyServerImage: !Not [!Condition UseServerImageOverride]
+  BuildRunnerImages: !Equals [!Ref RunnerImageBuild, "true"]
+  CopyImages: !Or [!Condition CopyServerImage, !Condition BuildRunnerImages]
+  ScheduleRunnerImageBuild: !And [!Condition BuildRunnerImages, !Not [!Equals [!Ref RunnerImageBuildSchedule, ""]]]
+  HasBuildSubnet: !Not [!Equals [!Ref RunnerImageBuildSubnetId, ""]]
+  BuildInStackVpc: !And [!Condition CreateNetwork, !Not [!Condition HasBuildSubnet]]
+  HasArm64Image: !Not [!Equals [!Ref RunnerImageArm64, ""]]
+  HasX64ImageParameter: !Not [!Equals [!Ref RunnerImageX64, ""]]
   CreateNetwork: !Equals [!Ref ExistingSubnetMap, ""]
   ThreeAZs: !And [!Condition CreateNetwork, !Equals [!Ref AvailabilityZoneCount, "3"]]
   HasExistingSGs: !Not [!Equals [!Join ["", !Ref ExistingSecurityGroupIds], ""]]
-  HasX64Image: !Not [!Equals [!Ref RunnerImageX64, ""]]
+  HasX64Image: !Or [!Condition HasX64ImageParameter, !Condition BuildRunnerImages]
   UseGitHub: !Equals [!Ref CIProvider, github]
   UseGitLab: !Equals [!Ref CIProvider, gitlab]
   UseBuildkite: !Equals [!Ref CIProvider, buildkite]
@@ -533,7 +582,7 @@ Resources:
           ${OIDCBlock}
           images:
             ubuntu24-full-arm64:
-              aws: "${RunnerImageArm64}"
+              aws: "${Arm64Image}"
           ${X64Image}
         - UrlHost: !Select [2, !Split ["/", !GetAtt FunctionUrl.FunctionUrl]]
           Subnets: !If
@@ -554,9 +603,12 @@ Resources:
               - UseGitLab
               - !Sub "gitlab: {baseURL: \"${GitLabBaseUrl}\"}"
               - "buildkite: {}"
+          Arm64Image: !If [HasArm64Image, !Ref RunnerImageArm64, !Sub "${RunnerImageParameterPrefix}images/ubuntu24-full-arm64"]
           X64Image: !If
             - HasX64Image
-            - !Sub "  ubuntu24-full-x64:\n    aws: \"${RunnerImageX64}\""
+            - !Sub
+              - "  ubuntu24-full-x64:\n    aws: \"${Image}\""
+              - Image: !If [HasX64ImageParameter, !Ref RunnerImageX64, !Sub "${RunnerImageParameterPrefix}images/ubuntu24-full-x64"]
             - ""
           OIDCBlock: !If
             - HasOIDC
@@ -593,18 +645,31 @@ Resources:
               StringEquals: { "aws:SourceAccount": !Ref "AWS::AccountId" }
               ArnLike: { "aws:SourceArn": !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-server" }
 
+  BuilderRepository:
+    Type: AWS::ECR::Repository
+    Condition: BuildRunnerImages
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      EmptyOnDelete: true
+      ImageTagMutability: IMMUTABLE
+      ImageScanningConfiguration: { ScanOnPush: true }
+      EncryptionConfiguration: { EncryptionType: AES256 }
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Keep the last 3 image builder images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":3},"action":{"type":"expire"}}]}'
+
   ImageCopyBuildLogGroup:
     Type: AWS::Logs::LogGroup
-    Condition: CopyServerImage
+    Condition: CopyImages
     Properties:
       LogGroupName: !Sub "/aws/codebuild/${AWS::StackName}-image-copy"
       RetentionInDays: !Ref LogRetentionDays
 
   ImageCopyBuildRole:
     Type: AWS::IAM::Role
-    Condition: CopyServerImage
+    Condition: CopyImages
     Properties:
-      Description: CodeBuild project that copies the server image into the stack's ECR repository
+      Description: CodeBuild project that copies the server and image builder images into the stack's ECR repositories
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -626,7 +691,7 @@ Resources:
                 Effect: Allow
                 Action: ecr:GetAuthorizationToken
                 Resource: "*"
-              - Sid: PushServerImage
+              - Sid: PushImages
                 Effect: Allow
                 Action:
                   - ecr:BatchCheckLayerAvailability
@@ -636,13 +701,15 @@ Resources:
                   - ecr:InitiateLayerUpload
                   - ecr:PutImage
                   - ecr:UploadLayerPart
-                Resource: !GetAtt ServerRepository.Arn
+                Resource:
+                  - !If [CopyServerImage, !GetAtt ServerRepository.Arn, !Ref "AWS::NoValue"]
+                  - !If [BuildRunnerImages, !GetAtt BuilderRepository.Arn, !Ref "AWS::NoValue"]
 
   ImageCopyProject:
     Type: AWS::CodeBuild::Project
-    Condition: CopyServerImage
+    Condition: CopyImages
     Properties:
-      Description: Copies the spotlane-server image by digest into the stack's ECR repository
+      Description: Copies a public image by digest into one of the stack's ECR repositories
       ServiceRole: !GetAtt ImageCopyBuildRole.Arn
       Artifacts: { Type: NO_ARTIFACTS }
       Environment:
@@ -652,7 +719,6 @@ Resources:
         ImagePullCredentialsType: CODEBUILD
         PrivilegedMode: false
         EnvironmentVariables:
-          - { Name: REPOSITORY_URI, Type: PLAINTEXT, Value: !GetAtt ServerRepository.RepositoryUri }
           - { Name: CRANE_VERSION, Type: PLAINTEXT, Value: v0.22.1 }
           - { Name: CRANE_SHA256, Type: PLAINTEXT, Value: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0 }
       Source:
@@ -664,7 +730,7 @@ Resources:
           phases:
             install:
               commands:
-                - test -n "$SOURCE_IMAGE" && test -n "$DEST_TAG"
+                - test -n "$SOURCE_IMAGE" && test -n "$DEST_TAG" && test -n "$REPOSITORY_URI" && test -n "$PLATFORM"
                 - curl -fsSL --retry 3 -o /tmp/crane.tar.gz "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
                 - echo "${CRANE_SHA256}  /tmp/crane.tar.gz" | sha256sum -c -
                 - tar -xzf /tmp/crane.tar.gz -C /usr/local/bin crane
@@ -675,9 +741,9 @@ Resources:
                   if crane digest "${REPOSITORY_URI}:${DEST_TAG}" >/dev/null 2>&1; then
                     echo "${REPOSITORY_URI}:${DEST_TAG} already exists"
                   else
-                    platform="$(crane --platform linux/arm64 config "$SOURCE_IMAGE" | jq -r '.os + "/" + .architecture')"
-                    test "$platform" = linux/arm64 || { echo "source image is $platform, need linux/arm64" >&2; exit 1; }
-                    crane --platform linux/arm64 copy "$SOURCE_IMAGE" "${REPOSITORY_URI}:${DEST_TAG}"
+                    platform="$(crane --platform "$PLATFORM" config "$SOURCE_IMAGE" | jq -r '.os + "/" + .architecture')"
+                    test "$platform" = "$PLATFORM" || { echo "source image is $platform, need $PLATFORM" >&2; exit 1; }
+                    crane --platform "$PLATFORM" copy "$SOURCE_IMAGE" "${REPOSITORY_URI}:${DEST_TAG}"
                   fi
                 - crane digest "${REPOSITORY_URI}:${DEST_TAG}"
       TimeoutInMinutes: 8
@@ -687,16 +753,16 @@ Resources:
 
   ImageCopyFunctionLogGroup:
     Type: AWS::Logs::LogGroup
-    Condition: CopyServerImage
+    Condition: CopyImages
     Properties:
       LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-image-copy"
       RetentionInDays: !Ref LogRetentionDays
 
   ImageCopyFunctionRole:
     Type: AWS::IAM::Role
-    Condition: CopyServerImage
+    Condition: CopyImages
     Properties:
-      Description: Custom resource that runs the image copy build and reports the copied digest
+      Description: Custom resources that run the image copy build, report the copied digest and start runner image builds
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -721,14 +787,23 @@ Resources:
               - Sid: ReadDigest
                 Effect: Allow
                 Action: ecr:DescribeImages
-                Resource: !GetAtt ServerRepository.Arn
+                Resource:
+                  - !If [CopyServerImage, !GetAtt ServerRepository.Arn, !Ref "AWS::NoValue"]
+                  - !If [BuildRunnerImages, !GetAtt BuilderRepository.Arn, !Ref "AWS::NoValue"]
+              - !If
+                - BuildRunnerImages
+                - Sid: StartRunnerImageBuild
+                  Effect: Allow
+                  Action: codebuild:StartBuild
+                  Resource: !Sub "arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:project/${AWS::StackName}-runner-images"
+                - !Ref "AWS::NoValue"
 
   ImageCopyFunction:
     Type: AWS::Lambda::Function
-    Condition: CopyServerImage
+    Condition: CopyImages
     Properties:
       FunctionName: !Sub "${AWS::StackName}-image-copy"
-      Description: CloudFormation custom resource that copies the server image into the stack's ECR repository
+      Description: CloudFormation custom resources that copy images into the stack's ECR repositories and start runner image builds
       Runtime: python3.13
       Architectures: [arm64]
       Handler: index.handler
@@ -782,6 +857,8 @@ Resources:
                   environmentVariablesOverride=[
                       {"name": "SOURCE_IMAGE", "value": props["SourceImage"], "type": "PLAINTEXT"},
                       {"name": "DEST_TAG", "value": tag, "type": "PLAINTEXT"},
+                      {"name": "REPOSITORY_URI", "value": props["RepositoryUri"], "type": "PLAINTEXT"},
+                      {"name": "PLATFORM", "value": props["Platform"], "type": "PLAINTEXT"},
                   ],
               )["build"]["id"]
               print("started", build_id)
@@ -805,9 +882,14 @@ Resources:
               physical_id = event.get("PhysicalResourceId") or context.log_stream_name
               try:
                   if event["RequestType"] == "Delete":
-                      send(event, "SUCCESS", "images stay until the repository is deleted", physical_id)
+                      send(event, "SUCCESS", "nothing to delete: images stay until their repository is deleted, builds run to completion", physical_id)
                       return
                   props = event["ResourceProperties"]
+                  if event["ResourceType"] == "Custom::RunnerImageBuild":
+                      physical_id = props["ProjectName"]
+                      build_id = codebuild.start_build(projectName=props["ProjectName"])["build"]["id"]
+                      send(event, "SUCCESS", f"started runner image build {build_id}", physical_id, {"BuildId": build_id})
+                      return
                   physical_id = f'{props["RepositoryName"]}:{props["Tag"]}'
                   digest = copy(props, context)
                   send(event, "SUCCESS", f"{props['SourceImage']} copied as {digest}", physical_id, {"ImageDigest": digest})
@@ -823,10 +905,266 @@ Resources:
       ServiceTimeout: "960"
       SourceImage: !Ref ServerSourceImage
       RepositoryName: !Ref ServerRepository
+      RepositoryUri: !GetAtt ServerRepository.RepositoryUri
+      Platform: linux/arm64
       ProjectName: !Ref ImageCopyProject
       Tag: !Sub
         - "sha256-${Hex}"
         - Hex: !Select [1, !Split ["@sha256:", !Ref ServerSourceImage]]
+
+  BuilderImageCopy:
+    Type: Custom::ServerImageCopy
+    Condition: BuildRunnerImages
+    Properties:
+      ServiceToken: !GetAtt ImageCopyFunction.Arn
+      ServiceTimeout: "960"
+      SourceImage: !Ref RunnerImageBuilderSourceImage
+      RepositoryName: !Ref BuilderRepository
+      RepositoryUri: !GetAtt BuilderRepository.RepositoryUri
+      Platform: linux/amd64
+      ProjectName: !Ref ImageCopyProject
+      Tag: !Sub
+        - "sha256-${Hex}"
+        - Hex: !Select [1, !Split ["@sha256:", !Ref RunnerImageBuilderSourceImage]]
+
+  RunnerImageBuildLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: BuildRunnerImages
+    Properties:
+      LogGroupName: !Sub "/aws/codebuild/${AWS::StackName}-runner-images"
+      RetentionInDays: !Ref LogRetentionDays
+
+  RunnerImageBuildRole:
+    Type: AWS::IAM::Role
+    Condition: BuildRunnerImages
+    Properties:
+      Description: CodeBuild project that builds runner AMIs with Packer and publishes them to Systems Manager parameters
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: codebuild.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref "AWS::AccountId" }
+      Policies:
+        - PolicyName: runner-image-build
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub "${RunnerImageBuildLogGroup.Arn}:*"
+              - Sid: RegistryLogin
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Sid: PullBuilderImage
+                Effect: Allow
+                Action: [ecr:BatchCheckLayerAvailability, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+                Resource: !GetAtt BuilderRepository.Arn
+              - Sid: Discover
+                Effect: Allow
+                Action:
+                  - ec2:DescribeImageAttribute
+                  - ec2:DescribeImages
+                  - ec2:DescribeInstanceStatus
+                  - ec2:DescribeInstanceTypeOfferings
+                  - ec2:DescribeInstanceTypes
+                  - ec2:DescribeInstances
+                  - ec2:DescribeKeyPairs
+                  - ec2:DescribeRegions
+                  - ec2:DescribeSecurityGroups
+                  - ec2:DescribeSnapshots
+                  - ec2:DescribeSubnets
+                  - ec2:DescribeTags
+                  - ec2:DescribeVolumes
+                  - ec2:DescribeVpcs
+                Resource: "*"
+              - Sid: LaunchTaggedBuildInstance
+                Effect: Allow
+                Action: ec2:RunInstances
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*"
+                Condition:
+                  StringEquals: { "aws:RequestTag/spotlane-builder": installer }
+              - Sid: LaunchSupportingResources
+                Effect: Allow
+                Action: ec2:RunInstances
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}::image/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:key-pair/*"
+              - Sid: CreateTemporaryAccess
+                Effect: Allow
+                Action: [ec2:CreateKeyPair, ec2:CreateSecurityGroup]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:key-pair/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*"
+                Condition:
+                  StringEquals: { "aws:RequestTag/spotlane-builder": installer }
+              - Sid: CreateSecurityGroupInVpc
+                Effect: Allow
+                Action: ec2:CreateSecurityGroup
+                Resource: !If
+                  - BuildInStackVpc
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc/${Vpc}"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc/*"
+              - Sid: TagOnCreate
+                Effect: Allow
+                Action: ec2:CreateTags
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:key-pair/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}::image/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*"
+                Condition:
+                  StringEquals:
+                    "ec2:CreateAction": [RunInstances, CreateKeyPair, CreateSecurityGroup, CreateImage]
+                    "aws:RequestTag/spotlane-builder": installer
+              - Sid: TagBuiltImages
+                Effect: Allow
+                Action: ec2:CreateTags
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}::image/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*"
+                Condition:
+                  StringEquals: { "aws:ResourceTag/spotlane-builder": installer }
+              - Sid: ManageTemporaryAccess
+                Effect: Allow
+                Action: [ec2:AuthorizeSecurityGroupIngress, ec2:DeleteKeyPair, ec2:DeleteSecurityGroup]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:key-pair/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*"
+                Condition:
+                  StringEquals: { "aws:ResourceTag/spotlane-builder": installer }
+              - Sid: ManageBuildInstance
+                Effect: Allow
+                Action: [ec2:CreateImage, ec2:ModifyInstanceAttribute, ec2:StopInstances, ec2:TerminateInstances]
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                Condition:
+                  StringEquals: { "aws:ResourceTag/spotlane-builder": installer }
+              - Sid: CleanupBuildVolumes
+                Effect: Allow
+                Action: ec2:DeleteVolume
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+                Condition:
+                  StringEquals: { "aws:ResourceTag/spotlane-builder": installer }
+              - Sid: CreateTaggedImage
+                Effect: Allow
+                Action: ec2:CreateImage
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}::image/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*"
+                Condition:
+                  StringEquals: { "aws:RequestTag/spotlane-builder": installer }
+              - Sid: ManageBuiltImages
+                Effect: Allow
+                Action: [ec2:DeleteSnapshot, ec2:DeregisterImage, ec2:ModifyImageAttribute]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}::image/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*"
+                Condition:
+                  StringEquals: { "aws:ResourceTag/spotlane-builder": installer }
+              - Sid: PublishImageParameters
+                Effect: Allow
+                Action: [ssm:GetParameter, ssm:PutParameter]
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RunnerImageParameterPrefix}images/*"
+
+  RunnerImageProject:
+    Type: AWS::CodeBuild::Project
+    Condition: BuildRunnerImages
+    Properties:
+      Name: !Sub "${AWS::StackName}-runner-images"
+      Description: Builds the Spotlane runner AMIs with Packer and publishes them as Systems Manager parameters
+      ServiceRole: !GetAtt RunnerImageBuildRole.Arn
+      Artifacts: { Type: NO_ARTIFACTS }
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: !Sub "${BuilderRepository.RepositoryUri}@${BuilderImageCopy.ImageDigest}"
+        ImagePullCredentialsType: SERVICE_ROLE
+        PrivilegedMode: false
+        EnvironmentVariables:
+          - { Name: SPOTLANE_CLOUD, Type: PLAINTEXT, Value: aws }
+          - { Name: SPOTLANE_IMAGES, Type: PLAINTEXT, Value: ubuntu24-full-x64 ubuntu24-full-arm64 }
+          - { Name: SPOTLANE_KEEP, Type: PLAINTEXT, Value: !Ref RunnerImageKeep }
+          - { Name: SPOTLANE_AWS_PARAMETER_PREFIX, Type: PLAINTEXT, Value: !Sub "${RunnerImageParameterPrefix}images" }
+          - { Name: PKR_VAR_aws_region, Type: PLAINTEXT, Value: !Ref "AWS::Region" }
+          - Name: PKR_VAR_aws_subnet_id
+            Type: PLAINTEXT
+            Value: !If [BuildInStackVpc, !Ref Subnet0, !Ref RunnerImageBuildSubnetId]
+      Source:
+        Type: NO_SOURCE
+        BuildSpec: |
+          version: 0.2
+          env:
+            shell: bash
+          phases:
+            build:
+              commands:
+                - /opt/spotlane/run.sh
+      TimeoutInMinutes: 240
+      QueuedTimeoutInMinutes: 60
+      LogsConfig:
+        CloudWatchLogs: { Status: ENABLED, GroupName: !Ref RunnerImageBuildLogGroup }
+
+  RunnerImageBuildTrigger:
+    Type: Custom::RunnerImageBuild
+    Condition: BuildRunnerImages
+    Properties:
+      ServiceToken: !GetAtt ImageCopyFunction.Arn
+      ServiceTimeout: "300"
+      ProjectName: !Ref RunnerImageProject
+      BuilderImage: !Sub "${BuilderRepository.RepositoryUri}@${BuilderImageCopy.ImageDigest}"
+      ParameterPath: !Sub "${RunnerImageParameterPrefix}images"
+
+  RunnerImageSchedulerRole:
+    Type: AWS::IAM::Role
+    Condition: ScheduleRunnerImageBuild
+    Properties:
+      Description: EventBridge Scheduler role that starts the periodic runner image build
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref "AWS::AccountId" }
+      Policies:
+        - PolicyName: start-runner-image-build
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: StartRunnerImageBuild
+                Effect: Allow
+                Action: codebuild:StartBuild
+                Resource: !GetAtt RunnerImageProject.Arn
+
+  RunnerImageRebuildSchedule:
+    Type: AWS::Scheduler::Schedule
+    Condition: ScheduleRunnerImageBuild
+    Properties:
+      Name: !Sub "${AWS::StackName}-runner-images"
+      Description: Periodic Spotlane runner image rebuild (OS security updates)
+      ScheduleExpression: !Ref RunnerImageBuildSchedule
+      ScheduleExpressionTimezone: UTC
+      State: ENABLED
+      FlexibleTimeWindow: { Mode: FLEXIBLE, MaximumWindowInMinutes: 60 }
+      Target:
+        Arn: !GetAtt RunnerImageProject.Arn
+        RoleArn: !GetAtt RunnerImageSchedulerRole.Arn
+        RetryPolicy:
+          MaximumRetryAttempts: 3
+          MaximumEventAgeInSeconds: 3600
 
   ServerLogGroup:
     Type: AWS::Logs::LogGroup
@@ -990,6 +1328,8 @@ Resources:
               - !Ref GitLabBaseUrl
               - !Ref RunnerImageArm64
               - !Ref RunnerImageX64
+              - !Ref RunnerImageBuild
+              - !Ref RunnerImageParameterPrefix
               - !Ref ExistingSubnetMap
               - !Join [",", !Ref ExistingSecurityGroupIds]
               - !Ref PricingRegion
@@ -1129,3 +1469,21 @@ Outputs:
     Condition: CopyServerImage
     Description: Private ECR repository the stack copies the server image into.
     Value: !Ref ServerRepository
+  RunnerImageBuildProject:
+    Condition: BuildRunnerImages
+    Description: CodeBuild project that builds the runner AMIs in this account.
+    Value: !Ref RunnerImageProject
+  RunnerImageRebuildCommand:
+    Condition: BuildRunnerImages
+    Description: Start a runner image build now (for example after changing build settings).
+    Value: !Sub "aws codebuild start-build --region ${AWS::Region} --project-name ${RunnerImageProject}"
+  RunnerImageParameterPath:
+    Condition: BuildRunnerImages
+    Description: Systems Manager path the build publishes the current AMI IDs under, one parameter per image.
+    Value: !Sub "${RunnerImageParameterPrefix}images"
+  RunnerImages:
+    Description: Runner image references the control plane uses (arm64, x64).
+    Value: !Join
+      - ", "
+      - - !If [HasArm64Image, !Ref RunnerImageArm64, !Sub "${RunnerImageParameterPrefix}images/ubuntu24-full-arm64"]
+        - !If [HasX64Image, !If [HasX64ImageParameter, !Ref RunnerImageX64, !Sub "${RunnerImageParameterPrefix}images/ubuntu24-full-x64"], none]

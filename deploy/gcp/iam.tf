@@ -9,7 +9,7 @@ resource "google_service_account" "controller" {
 resource "google_service_account" "scheduler" {
   account_id   = "${var.name}-scheduler"
   display_name = "Spotlane tick invoker"
-  description  = "OIDC identity of the Cloud Scheduler tick job. Holds only run.invoker on the internal service."
+  description  = "Identity of the Cloud Scheduler jobs. Holds only run.invoker on the internal service and on the image builder job."
 
   depends_on = [google_project_service.apis]
 }
