@@ -62,6 +62,7 @@ Build sequence (`packer/build.pkr.hcl`):
 1. `00-prepare.sh`: wait for cloud-init, disable/mask apt and maintenance timers, purge
    `unattended-upgrades`, remove snaps and snapd, `apt-get dist-upgrade`.
 2. Reboot if `/var/run/reboot-required` (new kernel), so `autoremove` later drops the old one.
+   The binary is uploaded to `/tmp/spotlane` only after this step, because `/tmp` is cleared at boot.
 3. `10-packages.sh` toolchain and actions/runner .NET dependencies.
 4. `20-spotlane.sh` binary, `runner` user, directories, sshd and journald drop-ins.
 5. `30-docker.sh`, `40-node.sh`, `50-ci-runners.sh`.

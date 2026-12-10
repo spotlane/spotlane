@@ -7,11 +7,6 @@ build {
     "source.azure-arm.ubuntu",
   ]
 
-  provisioner "file" {
-    source      = var.spotlane_binary
-    destination = "/tmp/spotlane"
-  }
-
   provisioner "shell" {
     execute_command = "chmod +x {{ .Path }}; sudo env {{ .Vars }} {{ .Path }}"
     env             = merge(local.provision_env, { SPOTLANE_CLOUD = lookup(local.cloud_by_source, source.type, "") })
@@ -24,8 +19,13 @@ build {
     expect_disconnect = true
   }
 
+  provisioner "file" {
+    pause_before = "30s"
+    source       = var.spotlane_binary
+    destination  = "/tmp/spotlane"
+  }
+
   provisioner "shell" {
-    pause_before    = "30s"
     execute_command = "chmod +x {{ .Path }}; sudo env {{ .Vars }} {{ .Path }}"
     env             = merge(local.provision_env, { SPOTLANE_CLOUD = lookup(local.cloud_by_source, source.type, "") })
     scripts = [

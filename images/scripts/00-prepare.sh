@@ -56,7 +56,7 @@ apt_get purge -y unattended-upgrades
 
 if [ "${PURGE_SNAPD}" = "true" ] && command -v snap >/dev/null 2>&1; then
   for _ in 1 2 3 4 5; do
-    snaps=$(snap list 2>/dev/null | awk 'NR > 1 { print $1 }' || true)
+    snaps=$(snap list 2>/dev/null | awk 'NR > 1 { r = ($1 == "snapd") ? 2 : ($1 ~ /^(core[0-9]*|bare)$/) ? 1 : 0; print r, $1 }' | sort -k1,1n -k2 | awk '{ print $2 }' || true)
     [ -z "$snaps" ] && break
     for s in $snaps; do
       snap remove --purge "$s" || true
