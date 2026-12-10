@@ -10,6 +10,13 @@ under `/agent/v1/`. Every call carries `Authorization: Bearer <one-job token>` a
 hard deadline for the job, counted by the agent from receipt (`Bootstrap.Timeout()`).
 `runnerUrl` requires a 64-character hex `runnerSha256`.
 
+`info` (`JobInfo`, optional) carries what only the control plane knows about the job: the resolved
+`spotlane=` spec, whether it was auto-sized, the placement it chose (cloud, region, zone, instance
+type, vCPU, RAM, arch, spot, price per hour, expected run seconds), the image name, disk size,
+human-readable placement reasons, the attempt number, when the job was queued and a link to the job
+in the Spotlane UI. The agent only displays it; nothing in it is a secret, and an agent that gets
+no `info` still works.
+
 ## Events
 
 `POST /agent/v1/events` with `Event`. `seq` is assigned once per event by the agent and reused on

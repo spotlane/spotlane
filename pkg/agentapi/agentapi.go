@@ -27,6 +27,28 @@ type Bootstrap struct {
 	RunnerSHA256   string            `json:"runnerSha256,omitempty"`
 	TimeoutSeconds int64             `json:"timeoutSeconds"`
 	Expires        time.Time         `json:"expires"`
+	Info           *JobInfo          `json:"info,omitempty"`
+}
+
+type JobInfo struct {
+	Spec         string    `json:"spec,omitempty"`
+	AutoSize     bool      `json:"autoSize,omitempty"`
+	Cloud        string    `json:"cloud,omitempty"`
+	Region       string    `json:"region,omitempty"`
+	Zone         string    `json:"zone,omitempty"`
+	InstanceType string    `json:"instanceType,omitempty"`
+	VCPU         int       `json:"vcpu,omitempty"`
+	RAMGiB       float64   `json:"ramGiB,omitempty"`
+	Arch         string    `json:"arch,omitempty"`
+	Spot         *bool     `json:"spot,omitempty"`
+	PricePerHour float64   `json:"pricePerHour,omitempty"`
+	EstSeconds   int64     `json:"estSeconds,omitempty"`
+	Image        string    `json:"image,omitempty"`
+	DiskGiB      int       `json:"diskGiB,omitempty"`
+	Reasons      []string  `json:"reasons,omitempty"`
+	JobURL       string    `json:"jobUrl,omitempty"`
+	Attempt      int       `json:"attempt,omitempty"`
+	QueuedAt     time.Time `json:"queuedAt,omitzero"`
 }
 
 func (b *Bootstrap) Validate(now time.Time) error {

@@ -43,6 +43,9 @@ type Agent struct {
 	Environ    func() []string
 	Users      UserDB
 	Geteuid    func() int
+	Host       func(ctx context.Context, diskPath string) HostFacts
+
+	ImageInfoPath string
 
 	HeartbeatInterval time.Duration
 	SampleInterval    time.Duration
@@ -51,9 +54,10 @@ type Agent struct {
 	FinalTimeout      time.Duration
 	Retry             retry.Policy
 
-	client *Client
-	seq    atomic.Int64
-	intr   sync.Once
+	client   *Client
+	provider cloud.Provider
+	seq      atomic.Int64
+	intr     sync.Once
 }
 
 func (a *Agent) defaults() {
@@ -89,6 +93,12 @@ func (a *Agent) defaults() {
 	}
 	if a.Geteuid == nil {
 		a.Geteuid = os.Geteuid
+	}
+	if a.Host == nil {
+		a.Host = HostFactsFor
+	}
+	if a.ImageInfoPath == "" {
+		a.ImageInfoPath = DefaultImageInfoPath
 	}
 	if a.HeartbeatInterval <= 0 {
 		a.HeartbeatInterval = 30 * time.Second
@@ -162,6 +172,7 @@ func (a *Agent) Run(ctx context.Context) (int, error) {
 		log.Warn("cloud detection failed, continuing without instance identity", "err", err)
 		provider, _ = cloud.New(cloud.None, cloud.Options{})
 	}
+	a.provider = provider
 	ids := &identitySource{provider: provider, audience: a.Config.URL, ttl: identityTTL(provider.Name(), a.IdentityTTL), clock: a.Clock, log: log}
 	a.client = &Client{
 		BaseURL:   a.Config.URL,
@@ -281,6 +292,11 @@ func (a *Agent) prepare(ctx context.Context, b *agentapi.Bootstrap) (ExecSpec, e
 			return ExecSpec{}, err
 		}
 	}
+	path := b.Command[0]
+	if !filepath.IsAbs(path) && strings.ContainsAny(path, `/\`) {
+		path = filepath.Join(a.Config.WorkDir, filepath.FromSlash(path))
+	}
+	a.setupInfo(ctx, b, path)
 	env := a.Environ()
 	if ru != nil {
 		if err := chownTree(a.Config.WorkDir, int(ru.UID), int(ru.GID)); err != nil {
@@ -288,10 +304,6 @@ func (a *Agent) prepare(ctx context.Context, b *agentapi.Bootstrap) (ExecSpec, e
 		}
 		env = userEnv(env, ru)
 		a.Logger.Info("runner user", "user", ru.Name, "uid", ru.UID, "gid", ru.GID, "groups", ru.Groups)
-	}
-	path := b.Command[0]
-	if !filepath.IsAbs(path) && strings.ContainsAny(path, `/\`) {
-		path = filepath.Join(a.Config.WorkDir, filepath.FromSlash(path))
 	}
 	return ExecSpec{
 		Path:   path,
