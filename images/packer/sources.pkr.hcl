@@ -49,11 +49,11 @@ source "googlecompute" "ubuntu" {
   project_id              = var.gcp_project_id
   zone                    = var.gcp_zone
   subnetwork              = var.gcp_subnetwork != "" ? var.gcp_subnetwork : null
-  machine_type            = lookup(var.gcp_machine_type, var.arch, "")
+  machine_type            = local.gcp_machine_type
   source_image_family     = local.gcp_source_family
   source_image_project_id = ["ubuntu-os-cloud"]
   disk_size               = var.gcp_disk_size
-  disk_type               = "pd-balanced"
+  disk_type               = local.gcp_disk_type
 
   image_name              = local.artifact_name
   image_family            = "spotlane-${local.image_name}"

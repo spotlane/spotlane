@@ -278,7 +278,7 @@ leftover VMs and tears the install down.
 Release gate for v0.1.0: the GCP live test passes against the published `v0.1.0` bundle. Whether
 AWS and Azure must pass before announcing v0.1.0 is D8.
 
-Manual smoke check after any upgrade: `GET /healthz`, sign in to the UI, run one job, open its
+Manual smoke check after any upgrade: `GET /health` (`/healthz` also works, except on Cloud Run, which reserves paths ending in `z`), sign in to the UI, run one job, open its
 history and the spend view.
 
 ## 6. Open decisions

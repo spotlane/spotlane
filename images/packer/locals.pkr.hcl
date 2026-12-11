@@ -18,6 +18,8 @@ locals {
     "22.04-x64"   = "ubuntu-2204-lts"
     "22.04-arm64" = "ubuntu-2204-lts-arm64"
   }, "${var.ubuntu_release}-${var.arch}", "")
+  gcp_machine_type = lookup(var.gcp_machine_type, var.arch, "")
+  gcp_disk_type    = lookup(var.gcp_disk_type, var.arch, can(regex("^(c4|c4a|c4d|n4|n4a)-", local.gcp_machine_type)) ? "hyperdisk-balanced" : "pd-balanced")
 
   azure_offer         = "ubuntu-${replace(var.ubuntu_release, ".", "_")}-lts"
   azure_sku           = var.arch == "x64" ? "server" : "server-arm64"

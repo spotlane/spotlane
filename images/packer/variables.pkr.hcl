@@ -235,6 +235,12 @@ variable "gcp_machine_type" {
   }
 }
 
+variable "gcp_disk_type" {
+  type        = map(string)
+  default     = {}
+  description = "Boot disk type of the build VM per architecture. Unset: hyperdisk-balanced for Hyperdisk-only machine series (C4, C4A, C4D, N4, N4A), pd-balanced otherwise."
+}
+
 variable "gcp_disk_size" {
   type        = number
   default     = 10
