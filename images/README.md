@@ -229,7 +229,10 @@ except where the package metadata gives them.
 - `block-project-ssh-keys` is set on the build VM so project-wide keys are not added to the
   image. The `packer` user created by the guest agent stays (without authorized keys).
 - Arm64 builds use `t2a-standard-2` in `us-central1-a`; change `gcp_zone` if T2A is not offered
-  in your zone.
+  in your zone. Where it is not (e.g. `us-west1`), set `gcp_machine_type` to an Axion type such as
+  `{ x64 = "e2-standard-2", arm64 = "c4a-standard-4" }`. C4, C4A, C4D, N4 and N4A take only
+  Hyperdisk, so their build VMs boot from `hyperdisk-balanced`; `gcp_disk_type` overrides the
+  disk type per architecture.
 - Locked-down organizations: the build VM is an ordinary VM, so folder or organization policies
   apply to it. Options, all off by default:
 

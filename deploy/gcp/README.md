@@ -288,7 +288,7 @@ region; the zone is `runner_image_build_zone` or zone `b` of that region. Execut
 | Subnet use | the custom role | `roles/compute.networkUser` on the build subnet for `NAME-builder` and the Cloud Run service agent (`terraform output shared_vpc_grants`) |
 | IP addresses | Direct VPC egress takes a few addresses of the subnet while an execution runs | the same |
 | Order | the module creates the rule and NAT before the job, so the first build can start at once | make the grants and the rule before the first `apply` (the service accounts are `NAME-builder@PROJECT` and `NAME-build-vm@PROJECT`), or re-run the build once they exist |
-| `arm64` images | T2A machines (`t2a-standard-2`), only in some zones (e.g. `us-central1-a/b/f`, `europe-west4-a/b/c`, `asia-southeast1-b/c`). Elsewhere set `runner_image_build_zone` or drop `ubuntu24-full-arm64` from `runner_image_build_images`; a failed arch does not stop the others | the same |
+| `arm64` images | T2A machines (`t2a-standard-2`), only in some zones (e.g. `us-central1-a/b/f`, `europe-west4-a/b/c`, `asia-southeast1-b/c`). Elsewhere set `runner_image_build_machine_types` to an Axion type (e.g. `arm64 = "c4a-standard-4"`, booted from `hyperdisk-balanced`) with a matching `runner_image_build_zone`, or drop `ubuntu24-full-arm64` from `runner_image_build_images`; a failed arch does not stop the others | the same |
 
 Organization policies: `compute.trustedImageProjects` must allow `ubuntu-os-cloud` (the base
 image) and `project_id` (the built images). `compute.vmExternalIpAccess` is satisfied: build VMs
@@ -345,7 +345,7 @@ job, scheduler job, firewall rule, service accounts and custom role, and leaves 
 | `runner_image_build_images` | `["ubuntu24-full-x64", "ubuntu24-full-arm64"]` | Images to build, out of `ubuntu24-full-*` and `ubuntu22-full-*` (`x64`, `arm64`) |
 | `runner_image_build_schedule` | `0 3 * * 0` | Cron (UTC) of the weekly rebuild; `null` turns it off |
 | `runner_image_keep` | `3` | Builder-made images kept per image |
-| `runner_image_build_zone` | zone `b` of the build region | Zone of the build VMs, in a runner region (`arm64` needs T2A) |
+| `runner_image_build_zone` | zone `b` of the build region | Zone of the build VMs, in a runner region (`arm64` needs T2A, or C4A/N4A with `runner_image_build_machine_types`) |
 | `runner_image_build_machine_types` | `{x64 = "e2-standard-2", arm64 = "t2a-standard-2"}` | Build VM machine type per architecture |
 | `runner_image_storage_locations` | `[build region]` | Storage location of the built images |
 | `runner_image_build_os_login` | `false` | OS Login for Packer's SSH (`compute.requireOsLogin`) |
