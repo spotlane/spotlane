@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/spotlane/spotlane/compare/v0.3.0...v0.3.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **server:** name clouds whose offerings failed in the placement reason ([#25](https://github.com/spotlane/spotlane/issues/25)) ([6a848cb](https://github.com/spotlane/spotlane/commit/6a848cbd2012e37a181cd6ef5d07c1149afeec6e))
+
 ## [0.3.0](https://github.com/spotlane/spotlane/compare/v0.2.2...v0.3.0) (2026-12-10)
 
 
