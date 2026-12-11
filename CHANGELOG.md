@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2](https://github.com/spotlane/spotlane/compare/v0.3.1...v0.3.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **gcp:** arm64 on C4A/N4A and a Cloud Run-safe /health check ([#27](https://github.com/spotlane/spotlane/issues/27)) ([b12a980](https://github.com/spotlane/spotlane/commit/b12a9807ac09fe86322e5599f709ebba4d676421))
+
 ## [0.3.1](https://github.com/spotlane/spotlane/compare/v0.3.0...v0.3.1) (2026-12-11)
 
 
