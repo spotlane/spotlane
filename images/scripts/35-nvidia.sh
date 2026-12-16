@@ -100,7 +100,9 @@ if ! grep -qsi '^0x10de' /sys/bus/pci/devices/*/vendor; then
   echo "the build VM has no NVIDIA device; use a GPU machine type or set gpu_verify=false" >&2
   exit 1
 fi
-modprobe -r nouveau >/dev/null 2>&1 || true
+if [ -d /sys/module/nouveau ]; then
+  rmmod nouveau
+fi
 modprobe nvidia
 nvidia-smi
 loaded=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -n1)
