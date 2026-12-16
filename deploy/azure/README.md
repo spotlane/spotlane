@@ -621,7 +621,7 @@ group leave each other's machines alone. Limits:
 
   ```sh
   az vm list -g RUNNER_GROUP \
-    --query '[?tags."spotlane-managed" && !tags."spotlane-install"].[name,timeCreated]' -o tsv
+    --query '[?tags."spotlane-managed" && !(tags."spotlane-install")].[name,timeCreated]' -o tsv
   ```
 
 - **Changing the control plane URL** changes the tag. Recorded machines are still reaped, but a
