@@ -321,7 +321,7 @@ job, scheduler job, firewall rule, service accounts and custom role, and leaves 
 |---|---|---|
 | `project_id` | — | Project for control plane and runners |
 | `region` | `us-central1` | Cloud Run, Tasks, Scheduler, bucket, Firestore (unless `firestore_location`) |
-| `name` | `spotlane` | Prefix for every resource. Use one install per project (see [Two installs](#two-installs-non-prod-and-prod)) |
+| `name` | `spotlane` | Prefix for every resource. One install per project is recommended (see [Two installs](#two-installs-non-prod-and-prod)) |
 | `image` | — | `spotlane-server` image, pinned by digest |
 | `control_plane_url` | deterministic public URL | Set when fronting the public service with a custom domain. Must be an `https` origin without path (`https://ci.example.com`), because the session cookie uses the `__Host-` prefix and the auth routes are at the root |
 | `oidc` | `null` | `{ issuer, client_id, confidential = false, allowed_emails = [], allowed_domains = [], allowed_groups = [], groups_claim, scopes, session_ttl }`; at least one allow list is required. Null: admin token only |
@@ -535,13 +535,34 @@ could use them through the metadata server.
 A service project attaches to one Shared VPC host, so a non-prod and a prod host need two runner
 projects, each with its own `terraform apply`, state, GitHub App and webhook. Keep
 `project_id`, `region`, `runner_subnetworks` and `name` per install in separate tfvars and state
-backends; nothing is shared between them. Use one install per project: the server finds its
-runner VMs by the `spotlane-managed` label across the whole project, so two installs in one
-project would see each other's VMs.
+backends; nothing is shared between them. One install per project stays the recommended setup,
+because it also separates permissions and quota.
 
-Until the server can tell installs apart, install the two GitHub Apps on **disjoint sets of
-repositories**: two Apps on the same repository would both receive each `spotlane=` job and both
-launch a runner for it.
+Every runner machine carries `spotlane-install`, a hash of the control plane URL. The tick reaps a
+machine it has no record of only when that tag is its own, so installs that share a project leave
+each other's machines alone. Limits:
+
+- **Upgrade every install that shares the scope.** A server older than this tag still reaps every
+  `spotlane-managed` machine it does not know, whoever launched it.
+- **Machines launched before the upgrade** have no install tag. Those in this install's records are
+  finished and reaped as usual. The rest may belong to another install, so they are never deleted:
+  the tick logs a warning with their IDs and counts them as `unclaimed` in its report. Once no
+  install runs an older server and the jobs of that time are over, delete what is still listed:
+
+  ```sh
+  gcloud compute instances list --project PROJECT \
+    --filter='labels.spotlane-managed=true AND NOT labels.spotlane-install:*'
+  ```
+
+- **Changing the control plane URL** changes the tag. Recorded machines are still reaped, but a
+  machine whose launch was never recorded counts as another install's (`foreign` in the tick
+  report) and stays. Let running jobs finish before the change, then look for leftovers with the
+  old tag value. Never give two running installs the same URL.
+- The tag separates the machines, not the permissions: the controller role of each install can still delete
+  any VM in the project.
+
+The tag does not select jobs. Install the two GitHub Apps on **disjoint sets of repositories**: two
+Apps on the same repository would both receive each `spotlane=` job and both launch a runner for it.
 
 ## Firestore indexes
 

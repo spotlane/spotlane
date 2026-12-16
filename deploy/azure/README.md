@@ -605,6 +605,36 @@ only one. Rules you added to it yourself are replaced on redeploy: move them els
 replaces the old one; in-flight queue messages reappear after their lease and are re-processed
 idempotently.
 
+## Several installs in one scope
+
+The default is one runner resource group per install, which keeps them apart. Every runner VM and
+network interface carries `spotlane-install`, a hash of the control plane URL. The tick reaps a
+machine it has no record of only when that tag is its own, so installs that share a runner resource
+group leave each other's machines alone. Limits:
+
+- **Upgrade every install that shares the scope.** A server older than this tag still reaps every
+  `spotlane-managed` machine it does not know, whoever launched it.
+- **Machines launched before the upgrade** have no install tag. Those in this install's records are
+  finished and reaped as usual. The rest may belong to another install, so they are never deleted:
+  the tick logs a warning with their IDs and counts them as `unclaimed` in its report. Once no
+  install runs an older server and the jobs of that time are over, delete what is still listed:
+
+  ```sh
+  az vm list -g RUNNER_GROUP \
+    --query '[?tags."spotlane-managed" && !tags."spotlane-install"].[name,timeCreated]' -o tsv
+  ```
+
+- **Changing the control plane URL** changes the tag. Recorded machines are still reaped, but a
+  machine whose launch was never recorded counts as another install's (`foreign` in the tick
+  report) and stays. Let running jobs finish before the change, then look for leftovers with the
+  old tag value. Never give two running installs the same URL.
+- **OS and data disks** created with a VM get no tags from the server, so the install is also the
+  last part of the resource name (`spotlane-<random>-<install>-osdisk`). Unattached disks and network
+  interfaces named `spotlane-<random>-…` without it date from before the upgrade, and the warning
+  lists them too.
+- The tag separates the machines, not the permissions: the runner operator role of each install
+  covers the whole resource group.
+
 ## Teardown
 
 ```bash

@@ -689,11 +689,38 @@ either, it fails with a message that names this setting. It never falls back to 
 - Config-only changes (images, CI app ID, subnets, `Oidc*` parameters) rewrite the SSM parameter and change
   `SPOTLANE_CONFIG_REVISION`, which makes Lambda start fresh execution environments.
 
+## Several installs in one account
+
+Every runner machine carries `spotlane-install`, a hash of the control plane URL. The tick reaps a
+machine it has no record of only when that tag is its own, so installs that share an account and
+region leave each other's machines alone. Limits:
+
+- **Upgrade every install that shares the scope.** A server older than this tag still reaps every
+  `spotlane-managed` machine it does not know, whoever launched it.
+- **Machines launched before the upgrade** have no install tag. Those in this install's records are
+  finished and reaped as usual. The rest may belong to another install, so they are never deleted:
+  the tick logs a warning with their IDs and counts them as `unclaimed` in its report. Once no
+  install runs an older server and the jobs of that time are over, delete what is still listed:
+
+  ```sh
+  aws ec2 describe-instances --region REGION \
+    --filters Name=tag-key,Values=spotlane-managed Name=instance-state-name,Values=pending,running,stopping,stopped \
+    --query 'Reservations[].Instances[?!not_null(Tags[?Key==`spotlane-install`].Value | [0])].[InstanceId,LaunchTime]' --output text
+  ```
+
+- **Changing the control plane URL** changes the tag. Recorded machines are still reaped, but a
+  machine whose launch was never recorded counts as another install's (`foreign` in the tick
+  report) and stays. Let running jobs finish before the change, then look for leftovers with the
+  old tag value. Never give two running installs the same URL.
+- The tag separates the machines, not the permissions: the IAM policy of each install allows
+  terminating any instance tagged `spotlane-managed=true`.
+
 ## Teardown
 
 1. Stop new jobs (remove the CI webhook or uninstall the app) and wait for running jobs to finish.
 2. Terminate leftover runners: `aws ec2 describe-instances --filters Name=tag-key,Values=spotlane-managed ...`
-   and terminate them (the tick does this while the stack exists).
+   and terminate them (the tick does this while the stack exists). If another install shares the account
+   and region, filter on this install's `spotlane-install` value too.
 3. `aws cloudformation delete-stack --stack-name spotlane`.
 
 | Deleted | Retained (delete manually if unwanted) |
@@ -730,8 +757,9 @@ The CloudFormation reference does not document which recovery window stack delet
 - Runner VMs: IMDSv2 required (set by the server at launch), no inbound rules, an IAM role with no
   permissions. Jobs on the VMs are untrusted CI code; keep the runner role empty unless needed.
 - The control plane can only terminate, stop and start instances tagged `spotlane-managed=true` and can only
-  launch instances that carry that tag. Anyone who can tag your instances with it can get them
-  reaped; restrict `ec2:CreateTags` for that key in other policies if that matters.
+  launch instances that carry that tag. Anyone who can tag your instances with it and with this install's
+  `spotlane-install` value can get them reaped; restrict `ec2:CreateTags` for those keys in other
+  policies if that matters.
 - S3 and SQS deny non-TLS access; the bucket blocks all public access and disables ACLs.
 
 ## Validation
