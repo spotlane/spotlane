@@ -25,10 +25,13 @@ resource "google_service_account" "runner" {
 resource "google_project_iam_custom_role" "compute" {
   role_id     = "${replace(var.name, "-", "_")}_compute"
   title       = "Spotlane runner VM lifecycle"
-  description = "Create, list and delete runner VMs; list machine types; poll zone operations."
+  description = "Create, list, stop, start and delete runner VMs; list machine and accelerator types; poll zone operations."
   permissions = sort(concat(
     [
+      "compute.acceleratorTypes.list",
       "compute.disks.create",
+      "compute.disks.createSnapshot",
+      "compute.disks.setLabels",
       "compute.images.useReadOnly",
       "compute.instances.create",
       "compute.instances.delete",
@@ -37,7 +40,12 @@ resource "google_project_iam_custom_role" "compute" {
       "compute.instances.setLabels",
       "compute.instances.setMetadata",
       "compute.instances.setServiceAccount",
+      "compute.instances.start",
+      "compute.instances.stop",
       "compute.machineTypes.list",
+      "compute.snapshots.create",
+      "compute.snapshots.list",
+      "compute.snapshots.setLabels",
       "compute.zoneOperations.get",
     ],
     local.shared_vpc ? [] : ["compute.subnetworks.use"],
@@ -51,6 +59,30 @@ resource "google_project_iam_member" "controller_compute" {
   project = var.project_id
   role    = google_project_iam_custom_role.compute.id
   member  = google_service_account.controller.member
+}
+
+resource "google_project_iam_custom_role" "sticky" {
+  role_id     = "${replace(var.name, "-", "_")}_sticky"
+  title       = "Spotlane sticky disk snapshots"
+  description = "Read, restore and delete the snapshots of sticky disks."
+  permissions = [
+    "compute.snapshots.delete",
+    "compute.snapshots.get",
+    "compute.snapshots.useReadOnly",
+  ]
+
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_project_iam_member" "controller_sticky" {
+  project = var.project_id
+  role    = google_project_iam_custom_role.sticky.id
+  member  = google_service_account.controller.member
+
+  condition {
+    title      = "spotlane-sticky-snapshots-only"
+    expression = "resource.type == \"compute.googleapis.com/Snapshot\" && resource.name.startsWith(\"projects/${var.project_id}/global/snapshots/spotlane-sticky-\")"
+  }
 }
 
 resource "google_project_iam_member" "controller_firestore" {

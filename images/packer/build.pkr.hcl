@@ -9,7 +9,7 @@ build {
 
   provisioner "shell" {
     execute_command = "chmod +x {{ .Path }}; sudo env {{ .Vars }} {{ .Path }}"
-    env             = merge(local.provision_env, { SPOTLANE_CLOUD = lookup(local.cloud_by_source, source.type, "") })
+    env             = merge(local.provision_env, local.gpu_env, { SPOTLANE_CLOUD = lookup(local.cloud_by_source, source.type, "") })
     scripts         = ["${path.root}/../scripts/00-prepare.sh"]
   }
 
@@ -27,11 +27,12 @@ build {
 
   provisioner "shell" {
     execute_command = "chmod +x {{ .Path }}; sudo env {{ .Vars }} {{ .Path }}"
-    env             = merge(local.provision_env, { SPOTLANE_CLOUD = lookup(local.cloud_by_source, source.type, "") })
+    env             = merge(local.provision_env, local.gpu_env, { SPOTLANE_CLOUD = lookup(local.cloud_by_source, source.type, "") })
     scripts = [
       "${path.root}/../scripts/10-packages.sh",
       "${path.root}/../scripts/20-spotlane.sh",
       "${path.root}/../scripts/30-docker.sh",
+      "${path.root}/../scripts/35-nvidia.sh",
       "${path.root}/../scripts/40-node.sh",
       "${path.root}/../scripts/50-ci-runners.sh",
       "${path.root}/../scripts/60-cloud.sh",

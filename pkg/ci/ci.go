@@ -38,8 +38,13 @@ type JobEvent struct {
 
 	InstallationID int64  `json:"installationId,omitempty"`
 	ProjectID      string `json:"projectId,omitempty"`
+	RunNumber      string `json:"runNumber,omitempty"`
 	Conclusion     string `json:"conclusion,omitempty"`
 	RunnerName     string `json:"runnerName,omitempty"`
+	RunAttempt     int    `json:"runAttempt,omitempty"`
+
+	OS   string `json:"os,omitempty"`
+	Arch string `json:"arch,omitempty"`
 }
 
 func (e *JobEvent) IsQueued() bool { return e.Kind == "" || e.Kind == EventQueued }

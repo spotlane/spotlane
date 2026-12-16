@@ -53,12 +53,15 @@ param runnerSubnetId string
 param runnerSshPublicKey string
 param runnerImageX64 string
 param runnerImageArm64 string
+param runnerExtraImages object
 param runnerOsDiskType string
 param azureCaPem string
 param maxReplicas int
 param queueLengthPerReplica int
 param enableTickJob bool
 param enableLogs bool
+param objectStorageCache bool
+param cacheRetentionDays int
 
 var names = {
   serverIdentity: '${prefix}-server-id'
@@ -73,6 +76,7 @@ var names = {
   database: 'spotlane'
   queue: 'spotlane'
   blobContainer: 'spotlane'
+  cacheContainer: 'cache'
 }
 
 var roles = {
@@ -86,6 +90,7 @@ var roles = {
 }
 
 var githubEnabled = githubAppId > 0
+var cacheEnabled = githubEnabled && objectStorageCache
 var gitlabEnabled = !empty(gitlabBaseUrl)
 var oidcEnabled = !empty(oidcIssuer)
 var hasOidcClientSecret = oidcEnabled && oidcConfidentialClient
@@ -462,6 +467,60 @@ resource blobContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = 
   }
 }
 
+resource cacheContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2024-01-01' = if (cacheEnabled) {
+  parent: blobService
+  name: names.cacheContainer
+  properties: {
+    publicAccess: 'None'
+  }
+}
+
+resource cacheLifecycle 'Microsoft.Storage/storageAccounts/managementPolicies@2024-01-01' = if (cacheEnabled) {
+  parent: storage
+  name: 'default'
+  properties: {
+    policy: {
+      rules: [
+        {
+          name: 'expire-cache'
+          enabled: true
+          type: 'Lifecycle'
+          definition: {
+            filters: {
+              blobTypes: [
+                'blockBlob'
+              ]
+              prefixMatch: [
+                '${names.cacheContainer}/cache/'
+              ]
+            }
+            actions: {
+              baseBlob: {
+                delete: {
+                  daysAfterCreationGreaterThan: cacheRetentionDays
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+  dependsOn: [
+    blobService
+  ]
+}
+
+resource cacheContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (cacheEnabled) {
+  scope: cacheContainer
+  name: guid(cacheContainer.id, serverId.id, roles.blobDataContributor)
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.blobDataContributor)
+    principalId: serverId.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
 resource blobDelegator 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: storage
   name: guid(storage.id, serverId.id, roles.blobDelegator)
@@ -588,7 +647,8 @@ var url = empty(controlPlaneUrl) ? 'https://${names.app}.${environment.propertie
 
 var images = union(
   empty(runnerImageX64) ? {} : { 'ubuntu24-full-x64': { azure: runnerImageX64 } },
-  empty(runnerImageArm64) ? {} : { 'ubuntu24-full-arm64': { azure: runnerImageArm64 } }
+  empty(runnerImageArm64) ? {} : { 'ubuntu24-full-arm64': { azure: runnerImageArm64 } },
+  runnerExtraImages
 )
 
 var ci = union(
@@ -616,7 +676,19 @@ var auth = union(
     : {}
 )
 
-var serverConfig = {
+var cache = cacheEnabled
+  ? {
+      cache: {
+        retentionDays: cacheRetentionDays
+        azure: {
+          blobServiceURL: storage.properties.primaryEndpoints.blob
+          container: names.cacheContainer
+        }
+      }
+    }
+  : {}
+
+var serverConfig = union(cache, {
   controlPlaneURL: url
   platform: {
     kind: 'azure'
@@ -660,7 +732,7 @@ var serverConfig = {
   scheduler: {
     defaultOrg: defaultOrg
   }
-}
+})
 
 var secrets = concat(
   [
@@ -816,6 +888,7 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
     serverSecretsUser
     queueRoles
     blobContributor
+    cacheContributor
     blobDelegator
     cosmosRoleAssignment
     bootstrapSecrets

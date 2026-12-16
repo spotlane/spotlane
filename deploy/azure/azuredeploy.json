@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "8308614215422649847"
+      "templateHash": "3404919226718058012"
     }
   },
   "parameters": {
@@ -210,7 +210,7 @@
       "type": "securestring",
       "defaultValue": "",
       "metadata": {
-        "description": "Optional Buildkite REST API token with read_build_logs, used only to read job logs for failure triage. Empty keeps the stored value."
+        "description": "Optional Buildkite REST API token: read_build_logs to read job logs for failure triage, read_builds and write_builds to rerun jobs whose machine was lost. Empty keeps the stored value."
       }
     },
     "keyMode": {
@@ -339,11 +339,13 @@
       ],
       "allowedValues": [
         "ubuntu24-full-x64",
-        "ubuntu24-full-arm64"
+        "ubuntu24-full-arm64",
+        "ubuntu24-gpu-x64",
+        "windows25-full-x64"
       ],
       "minLength": 1,
       "metadata": {
-        "description": "Runner images to build."
+        "description": "Runner images to build. ubuntu24-gpu-x64 (needs NCASv3_T4 quota) and windows25-full-x64 cost more to build and are opt-in."
       }
     },
     "runnerImageResourceGroupName": {
@@ -421,6 +423,22 @@
       "metadata": {
         "description": "Send container logs to a Log Analytics workspace."
       }
+    },
+    "objectStorageCache": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Create the blob container used by GitHub Actions jobs with the label extras=s3-cache. It costs nothing until a job uses it. Ignored without githubAppId."
+      }
+    },
+    "cacheRetentionDays": {
+      "type": "int",
+      "defaultValue": 10,
+      "minValue": 1,
+      "maxValue": 365,
+      "metadata": {
+        "description": "Days before a cache entry expires, counted from when it was saved."
+      }
     }
   },
   "variables": {
@@ -429,6 +447,7 @@
     "imageBuildJobName": "[format('{0}-image-build', parameters('prefix'))]",
     "builtImages": "[if(parameters('runnerImageBuild'), parameters('runnerImageBuildImages'), createArray())]",
     "galleryImageIds": "[toObject(variables('builtImages'), lambda('img', lambdaVariables('img')), lambda('img', format('{0}/resourceGroups/{1}/providers/Microsoft.Compute/galleries/{2}/images/{3}', subscription().id, parameters('runnerImageResourceGroupName'), variables('galleryName'), lambdaVariables('img'))))]",
+    "optInImages": "[toObject(filter(variables('builtImages'), lambda('img', or(equals(lambdaVariables('img'), 'ubuntu24-gpu-x64'), equals(lambdaVariables('img'), 'windows25-full-x64')))), lambda('img', lambdaVariables('img')), lambda('img', createObject('azure', variables('galleryImageIds')[lambdaVariables('img')])))]",
     "runnerImageX64Ref": "[if(empty(parameters('runnerImageX64')), coalesce(tryGet(variables('galleryImageIds'), 'ubuntu24-full-x64'), ''), parameters('runnerImageX64'))]",
     "runnerImageArm64Ref": "[if(empty(parameters('runnerImageArm64')), coalesce(tryGet(variables('galleryImageIds'), 'ubuntu24-full-arm64'), ''), parameters('runnerImageArm64'))]",
     "runnerImageRefs": "[if(and(empty(variables('runnerImageX64Ref')), empty(variables('runnerImageArm64Ref'))), fail('No runner image: set runnerImageX64 and/or runnerImageArm64, or set runnerImageBuild=true.'), createObject('x64', variables('runnerImageX64Ref'), 'arm64', variables('runnerImageArm64Ref')))]"
@@ -788,6 +807,9 @@
           "runnerImageArm64": {
             "value": "[variables('runnerImageRefs').arm64]"
           },
+          "runnerExtraImages": {
+            "value": "[variables('optInImages')]"
+          },
           "runnerOsDiskType": {
             "value": "[parameters('runnerOsDiskType')]"
           },
@@ -805,6 +827,12 @@
           },
           "enableLogs": {
             "value": "[parameters('enableLogs')]"
+          },
+          "objectStorageCache": {
+            "value": "[parameters('objectStorageCache')]"
+          },
+          "cacheRetentionDays": {
+            "value": "[parameters('cacheRetentionDays')]"
           }
         },
         "template": {
@@ -814,7 +842,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.49.2.45890",
-              "templateHash": "2090187194340503860"
+              "templateHash": "9953390887852405081"
             }
           },
           "parameters": {
@@ -942,6 +970,9 @@
             "runnerImageArm64": {
               "type": "string"
             },
+            "runnerExtraImages": {
+              "type": "object"
+            },
             "runnerOsDiskType": {
               "type": "string"
             },
@@ -959,6 +990,12 @@
             },
             "enableLogs": {
               "type": "bool"
+            },
+            "objectStorageCache": {
+              "type": "bool"
+            },
+            "cacheRetentionDays": {
+              "type": "int"
             }
           },
           "variables": {
@@ -975,7 +1012,8 @@
               "keyVault": "[take(format('{0}-kv-{1}', parameters('prefix'), parameters('suffix')), 24)]",
               "database": "spotlane",
               "queue": "spotlane",
-              "blobContainer": "spotlane"
+              "blobContainer": "spotlane",
+              "cacheContainer": "cache"
             },
             "roles": {
               "keyVaultSecretsUser": "4633458b-17de-408a-b874-0445c86b69e6",
@@ -987,6 +1025,7 @@
               "blobDelegator": "db58b8e5-c6ad-4a2a-8342-4190687cbf4a"
             },
             "githubEnabled": "[greater(parameters('githubAppId'), 0)]",
+            "cacheEnabled": "[and(variables('githubEnabled'), parameters('objectStorageCache'))]",
             "gitlabEnabled": "[not(empty(parameters('gitlabBaseUrl')))]",
             "oidcEnabled": "[not(empty(parameters('oidcIssuer')))]",
             "hasOidcClientSecret": "[and(variables('oidcEnabled'), parameters('oidcConfidentialClient'))]",
@@ -999,7 +1038,7 @@
             "writableSecretNames": "[if(equals(parameters('keyMode'), 'script'), concat(createArray(variables('secretNames').sessionKeys), variables('ciSecretNames')), if(empty(parameters('sessionKey')), createArray(), createArray(variables('secretNames').sessionKeys)))]",
             "useRegistry": "[not(empty(parameters('registryServer')))]",
             "useCa": "[not(empty(parameters('azureCaPem')))]",
-            "images": "[union(if(empty(parameters('runnerImageX64')), createObject(), createObject('ubuntu24-full-x64', createObject('azure', parameters('runnerImageX64')))), if(empty(parameters('runnerImageArm64')), createObject(), createObject('ubuntu24-full-arm64', createObject('azure', parameters('runnerImageArm64')))))]",
+            "images": "[union(if(empty(parameters('runnerImageX64')), createObject(), createObject('ubuntu24-full-x64', createObject('azure', parameters('runnerImageX64')))), if(empty(parameters('runnerImageArm64')), createObject(), createObject('ubuntu24-full-arm64', createObject('azure', parameters('runnerImageArm64')))), parameters('runnerExtraImages'))]",
             "ci": "[union(if(variables('githubEnabled'), createObject('github', union(createObject('appID', parameters('githubAppId')), if(empty(parameters('githubClientId')), createObject(), createObject('clientID', parameters('githubClientId'))))), createObject()), if(variables('gitlabEnabled'), createObject('gitlab', createObject('baseURL', parameters('gitlabBaseUrl'))), createObject()), if(parameters('buildkiteEnabled'), createObject('buildkite', createObject()), createObject()))]",
             "auth": "[union(createObject('adminTokenSecretName', 'auth/admin-token', 'sessionKeySecretName', 'auth/session-keys'), if(variables('oidcEnabled'), union(createObject('issuer', parameters('oidcIssuer'), 'clientID', parameters('oidcClientId')), if(variables('hasOidcClientSecret'), createObject('clientSecretName', 'auth/oidc-client-secret'), createObject()), if(empty(parameters('oidcAllowedEmails')), createObject(), createObject('allowedEmails', parameters('oidcAllowedEmails'))), if(empty(parameters('oidcAllowedDomains')), createObject(), createObject('allowedDomains', parameters('oidcAllowedDomains'))), if(empty(parameters('oidcAllowedGroups')), createObject(), createObject('allowedGroups', parameters('oidcAllowedGroups')))), createObject()))]",
             "configVolume": {
@@ -1441,6 +1480,72 @@
               ]
             },
             {
+              "condition": "[variables('cacheEnabled')]",
+              "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+              "apiVersion": "2024-01-01",
+              "name": "[format('{0}/{1}/{2}', variables('names').storage, 'default', variables('names').cacheContainer)]",
+              "properties": {
+                "publicAccess": "None"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('names').storage, 'default')]"
+              ]
+            },
+            {
+              "condition": "[variables('cacheEnabled')]",
+              "type": "Microsoft.Storage/storageAccounts/managementPolicies",
+              "apiVersion": "2024-01-01",
+              "name": "[format('{0}/{1}', variables('names').storage, 'default')]",
+              "properties": {
+                "policy": {
+                  "rules": [
+                    {
+                      "name": "expire-cache",
+                      "enabled": true,
+                      "type": "Lifecycle",
+                      "definition": {
+                        "filters": {
+                          "blobTypes": [
+                            "blockBlob"
+                          ],
+                          "prefixMatch": [
+                            "[format('{0}/cache/', variables('names').cacheContainer)]"
+                          ]
+                        },
+                        "actions": {
+                          "baseBlob": {
+                            "delete": {
+                              "daysAfterCreationGreaterThan": "[parameters('cacheRetentionDays')]"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('names').storage, 'default')]",
+                "[resourceId('Microsoft.Storage/storageAccounts', variables('names').storage)]"
+              ]
+            },
+            {
+              "condition": "[variables('cacheEnabled')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('names').storage, 'default', variables('names').cacheContainer)]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('names').storage, 'default', variables('names').cacheContainer), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), variables('roles').blobDataContributor)]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('roles').blobDataContributor)]",
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), '2023-01-31').principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('names').storage, 'default', variables('names').cacheContainer)]",
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity)]"
+              ]
+            },
+            {
               "type": "Microsoft.Authorization/roleAssignments",
               "apiVersion": "2022-04-01",
               "scope": "[resourceId('Microsoft.Storage/storageAccounts', variables('names').storage)]",
@@ -1523,7 +1628,7 @@
                     "transport": "auto",
                     "allowInsecure": false
                   },
-                  "secrets": "[concat(createArray(createObject('name', 'server-config', 'value', string(createObject('controlPlaneURL', if(empty(parameters('controlPlaneUrl')), format('https://{0}.{1}', variables('names').app, reference(resourceId('Microsoft.App/managedEnvironments', variables('names').environment), '2025-01-01').defaultDomain), parameters('controlPlaneUrl')), 'platform', createObject('kind', 'azure', 'azure', createObject('cosmosEndpoint', reference(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), '2024-11-15').documentEndpoint, 'cosmosDatabase', variables('names').database, 'queueServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.queue, 'queueName', variables('names').queue, 'keyVaultURL', reference(resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault), '2024-11-01').vaultUri, 'blobServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.blob, 'blobContainer', variables('names').blobContainer)), 'clouds', createObject('azure', createObject('regions', createArray(parameters('runnerLocation')), 'subscriptionID', subscription().subscriptionId, 'resourceGroup', parameters('runnerResourceGroupName'), 'networks', createObject(format('{0}', parameters('runnerLocation')), createObject('subnetID', parameters('runnerSubnetId'))), 'sshPublicKey', parameters('runnerSshPublicKey'), 'osDiskType', parameters('runnerOsDiskType'))), 'ci', variables('ci'), 'identity', union(createObject('azureSubscriptions', createArray(subscription().subscriptionId)), if(variables('useCa'), createObject('azureCAFile', '/etc/spotlane/azure-ca.pem'), createObject())), 'auth', variables('auth'), 'images', variables('images'), 'scheduler', createObject('defaultOrg', parameters('defaultOrg')))))), if(variables('useCa'), createArray(createObject('name', 'azure-ca', 'value', parameters('azureCaPem'))), createArray()), if(variables('useRegistry'), createArray(createObject('name', 'registry-password', 'value', parameters('registryPassword'))), createArray()))]",
+                  "secrets": "[concat(createArray(createObject('name', 'server-config', 'value', string(union(if(variables('cacheEnabled'), createObject('cache', createObject('retentionDays', parameters('cacheRetentionDays'), 'azure', createObject('blobServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.blob, 'container', variables('names').cacheContainer))), createObject()), createObject('controlPlaneURL', if(empty(parameters('controlPlaneUrl')), format('https://{0}.{1}', variables('names').app, reference(resourceId('Microsoft.App/managedEnvironments', variables('names').environment), '2025-01-01').defaultDomain), parameters('controlPlaneUrl')), 'platform', createObject('kind', 'azure', 'azure', createObject('cosmosEndpoint', reference(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), '2024-11-15').documentEndpoint, 'cosmosDatabase', variables('names').database, 'queueServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.queue, 'queueName', variables('names').queue, 'keyVaultURL', reference(resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault), '2024-11-01').vaultUri, 'blobServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.blob, 'blobContainer', variables('names').blobContainer)), 'clouds', createObject('azure', createObject('regions', createArray(parameters('runnerLocation')), 'subscriptionID', subscription().subscriptionId, 'resourceGroup', parameters('runnerResourceGroupName'), 'networks', createObject(format('{0}', parameters('runnerLocation')), createObject('subnetID', parameters('runnerSubnetId'))), 'sshPublicKey', parameters('runnerSshPublicKey'), 'osDiskType', parameters('runnerOsDiskType'))), 'ci', variables('ci'), 'identity', union(createObject('azureSubscriptions', createArray(subscription().subscriptionId)), if(variables('useCa'), createObject('azureCAFile', '/etc/spotlane/azure-ca.pem'), createObject())), 'auth', variables('auth'), 'images', variables('images'), 'scheduler', createObject('defaultOrg', parameters('defaultOrg'))))))), if(variables('useCa'), createArray(createObject('name', 'azure-ca', 'value', parameters('azureCaPem'))), createArray()), if(variables('useRegistry'), createArray(createObject('name', 'registry-password', 'value', parameters('registryPassword'))), createArray()))]",
                   "registries": "[variables('registries')]"
                 },
                 "template": {
@@ -1599,6 +1704,7 @@
                 "[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('names').storage, 'default', variables('names').blobContainer), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('names').storage, 'default', variables('names').blobContainer), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), variables('roles').blobDataContributor))]",
                 "[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), variables('roles').blobDelegator))]",
                 "[resourceId('Microsoft.Resources/deploymentScripts', format('{0}-bootstrap-secrets', parameters('prefix')))]",
+                "[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('names').storage, 'default', variables('names').cacheContainer), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('names').storage, 'default', variables('names').cacheContainer), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), variables('roles').blobDataContributor))]",
                 "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos)]",
                 "[resourceId('Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments', variables('names').cosmos, guid(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), resourceId('Microsoft.DocumentDB/databaseAccounts/sqlRoleDefinitions', variables('names').cosmos, guid(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), 'spotlane-server-data')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity)))]",
                 "[resourceId('Microsoft.App/managedEnvironments', variables('names').environment)]",
@@ -1639,7 +1745,7 @@
                   },
                   "replicaTimeout": 55,
                   "replicaRetryLimit": 0,
-                  "secrets": "[concat(createArray(createObject('name', 'server-config', 'value', string(createObject('controlPlaneURL', if(empty(parameters('controlPlaneUrl')), format('https://{0}.{1}', variables('names').app, reference(resourceId('Microsoft.App/managedEnvironments', variables('names').environment), '2025-01-01').defaultDomain), parameters('controlPlaneUrl')), 'platform', createObject('kind', 'azure', 'azure', createObject('cosmosEndpoint', reference(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), '2024-11-15').documentEndpoint, 'cosmosDatabase', variables('names').database, 'queueServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.queue, 'queueName', variables('names').queue, 'keyVaultURL', reference(resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault), '2024-11-01').vaultUri, 'blobServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.blob, 'blobContainer', variables('names').blobContainer)), 'clouds', createObject('azure', createObject('regions', createArray(parameters('runnerLocation')), 'subscriptionID', subscription().subscriptionId, 'resourceGroup', parameters('runnerResourceGroupName'), 'networks', createObject(format('{0}', parameters('runnerLocation')), createObject('subnetID', parameters('runnerSubnetId'))), 'sshPublicKey', parameters('runnerSshPublicKey'), 'osDiskType', parameters('runnerOsDiskType'))), 'ci', variables('ci'), 'identity', union(createObject('azureSubscriptions', createArray(subscription().subscriptionId)), if(variables('useCa'), createObject('azureCAFile', '/etc/spotlane/azure-ca.pem'), createObject())), 'auth', variables('auth'), 'images', variables('images'), 'scheduler', createObject('defaultOrg', parameters('defaultOrg')))))), if(variables('useCa'), createArray(createObject('name', 'azure-ca', 'value', parameters('azureCaPem'))), createArray()), if(variables('useRegistry'), createArray(createObject('name', 'registry-password', 'value', parameters('registryPassword'))), createArray()))]",
+                  "secrets": "[concat(createArray(createObject('name', 'server-config', 'value', string(union(if(variables('cacheEnabled'), createObject('cache', createObject('retentionDays', parameters('cacheRetentionDays'), 'azure', createObject('blobServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.blob, 'container', variables('names').cacheContainer))), createObject()), createObject('controlPlaneURL', if(empty(parameters('controlPlaneUrl')), format('https://{0}.{1}', variables('names').app, reference(resourceId('Microsoft.App/managedEnvironments', variables('names').environment), '2025-01-01').defaultDomain), parameters('controlPlaneUrl')), 'platform', createObject('kind', 'azure', 'azure', createObject('cosmosEndpoint', reference(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), '2024-11-15').documentEndpoint, 'cosmosDatabase', variables('names').database, 'queueServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.queue, 'queueName', variables('names').queue, 'keyVaultURL', reference(resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault), '2024-11-01').vaultUri, 'blobServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.blob, 'blobContainer', variables('names').blobContainer)), 'clouds', createObject('azure', createObject('regions', createArray(parameters('runnerLocation')), 'subscriptionID', subscription().subscriptionId, 'resourceGroup', parameters('runnerResourceGroupName'), 'networks', createObject(format('{0}', parameters('runnerLocation')), createObject('subnetID', parameters('runnerSubnetId'))), 'sshPublicKey', parameters('runnerSshPublicKey'), 'osDiskType', parameters('runnerOsDiskType'))), 'ci', variables('ci'), 'identity', union(createObject('azureSubscriptions', createArray(subscription().subscriptionId)), if(variables('useCa'), createObject('azureCAFile', '/etc/spotlane/azure-ca.pem'), createObject())), 'auth', variables('auth'), 'images', variables('images'), 'scheduler', createObject('defaultOrg', parameters('defaultOrg'))))))), if(variables('useCa'), createArray(createObject('name', 'azure-ca', 'value', parameters('azureCaPem'))), createArray()), if(variables('useRegistry'), createArray(createObject('name', 'registry-password', 'value', parameters('registryPassword'))), createArray()))]",
                   "registries": "[variables('registries')]"
                 },
                 "template": {
@@ -1754,7 +1860,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.49.2.45890",
-              "templateHash": "3020757060296950679"
+              "templateHash": "16395304581041396694"
             }
           },
           "parameters": {
@@ -1775,7 +1881,7 @@
               "name": "[guid(resourceGroup().id, 'spotlane-runner-operator')]",
               "properties": {
                 "roleName": "[format('Spotlane runner operator ({0})', parameters('roleNameSuffix'))]",
-                "description": "Creates, lists and deletes Spotlane runner VMs, NICs and OS disks in this resource group.",
+                "description": "Creates, lists, stops, starts and deletes Spotlane runner VMs, NICs, disks and sticky disk snapshots in this resource group.",
                 "type": "CustomRole",
                 "assignableScopes": [
                   "[resourceGroup().id]"
@@ -1786,9 +1892,17 @@
                       "Microsoft.Compute/virtualMachines/read",
                       "Microsoft.Compute/virtualMachines/write",
                       "Microsoft.Compute/virtualMachines/delete",
+                      "Microsoft.Compute/virtualMachines/start/action",
+                      "Microsoft.Compute/virtualMachines/deallocate/action",
+                      "Microsoft.Compute/virtualMachines/instanceView/read",
                       "Microsoft.Compute/disks/read",
                       "Microsoft.Compute/disks/write",
                       "Microsoft.Compute/disks/delete",
+                      "Microsoft.Compute/disks/beginGetAccess/action",
+                      "Microsoft.Compute/snapshots/read",
+                      "Microsoft.Compute/snapshots/write",
+                      "Microsoft.Compute/snapshots/delete",
+                      "Microsoft.Compute/snapshots/beginGetAccess/action",
                       "Microsoft.Network/networkInterfaces/read",
                       "Microsoft.Network/networkInterfaces/write",
                       "Microsoft.Network/networkInterfaces/delete",
@@ -1858,7 +1972,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.49.2.45890",
-              "templateHash": "3461410064575523166"
+              "templateHash": "10966712487261133563"
             }
           },
           "parameters": {
@@ -1881,7 +1995,9 @@
           "variables": {
             "architectures": {
               "ubuntu24-full-x64": "x64",
-              "ubuntu24-full-arm64": "Arm64"
+              "ubuntu24-full-arm64": "Arm64",
+              "ubuntu24-gpu-x64": "x64",
+              "windows25-full-x64": "x64"
             },
             "roles": {
               "galleryArtifactsPublisher": "85a2d0d9-2eba-4c9c-b355-11c2cc0788ab",
@@ -1914,7 +2030,7 @@
               "name": "[format('{0}/{1}', parameters('galleryName'), parameters('images')[copyIndex()])]",
               "location": "[parameters('location')]",
               "properties": {
-                "osType": "Linux",
+                "osType": "[if(startsWith(parameters('images')[copyIndex()], 'windows'), 'Windows', 'Linux')]",
                 "osState": "Generalized",
                 "hyperVGeneration": "V2",
                 "architecture": "[variables('architectures')[parameters('images')[copyIndex()]]]",

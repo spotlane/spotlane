@@ -9,7 +9,7 @@
   "setup_url": "https://spotlane.example.com/settings/github",
   "public": false,
   "default_permissions": {
-    "actions": "read",
+    "actions": "write",
     "contents": "read",
     "metadata": "read",
     "organization_self_hosted_runners": "write"

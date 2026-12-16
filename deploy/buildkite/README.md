@@ -19,7 +19,7 @@ ci:
 |---|---|---|
 | `buildkite/webhook-secret` | The webhook token | yes |
 | `buildkite/agent-token` | A cluster agent token for the cluster that runs Spotlane jobs | yes |
-| `buildkite/api-token` | A REST API access token with the `read_build_logs` scope | no |
+| `buildkite/api-token` | A REST API access token with the scopes `read_build_logs`, `read_builds` and `write_builds` | no |
 
 Store them through the installer parameters, or in the web UI under **Setup → CI provider**. All
 three installers create `buildkite/api-token` empty and let the server write it:
@@ -28,8 +28,12 @@ three installers create `buildkite/api-token` empty and let the server write it:
 - GCP: set `buildkite_api_token` (write-only) and `buildkite_api_token_version = 1`.
 - Azure: set the `buildkiteApiToken` parameter.
 
-`buildkite/api-token` is only used by failure triage to read job logs; while it is empty, triage
-works from the job record and telemetry. The agent token is placed on each VM to start its agent.
+`buildkite/api-token` has two uses. `read_build_logs` lets failure triage read job logs; without it,
+triage works from the job record and telemetry. `read_builds` and `write_builds` let Spotlane find and
+[retry](https://buildkite.com/docs/apis/rest-api/jobs) a job whose machine was lost (spot
+interruption); without them that job stays failed and its record says why. If your pipelines already
+[retry automatically](https://buildkite.com/docs/pipelines/configure/retry) on exit status `-1`,
+Spotlane sees the job was retried and does not retry it again. The agent token is placed on each VM to start its agent.
 
 Create the agent token under **Agents → your cluster → Agent tokens**. Organizations created before
 clusters existed can still use an unclustered token, which Buildkite has deprecated.
@@ -68,3 +72,5 @@ Buildkite interpolates `$BUILDKITE_BUILD_ID` when the pipeline is uploaded. Othe
   `job.scheduled`.
 - **Agent fails to register**: the agent token belongs to a different cluster than the pipeline.
 - **Triage says no log is available**: store `buildkite/api-token` with `read_build_logs`.
+- **Job not retried after an interruption**: `buildkite/api-token` is empty or lacks `read_builds` and
+  `write_builds`.

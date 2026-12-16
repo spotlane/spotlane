@@ -29,7 +29,7 @@ app by hand at that URL with the settings below.
 | Permission | Access | Why |
 |---|---|---|
 | Organization → Self-hosted runners | write | Generate JIT runner configs, manage runner groups |
-| Repository → Actions | read | Job details, and logs for AI failure triage |
+| Repository → Actions | write | Job details, logs for AI failure triage, and rerunning a job whose machine was lost (spot interruption) |
 | Repository → Contents | read | Repo-level `.github/spotlane.yml` overrides |
 | Repository → Metadata | read | Required by GitHub for every app |
 | Repository → Administration | write | **Only with `-repo-runners`**: personal accounts have no org-level runners, so runners must be registered per repository |
@@ -37,3 +37,21 @@ app by hand at that URL with the settings below.
 Events: `workflow_job` only. Webhook URL: `<control plane>/webhooks/github`.
 
 Spotlane never requests write access to code, pull requests, issues or secrets.
+
+### Existing apps: approve Actions write
+
+Apps created before automatic reruns existed have Actions set to read. Changing the manifest does not
+change them:
+
+1. The app's owner sets **Repository permissions → Actions** to **Read and write** under
+   `https://github.com/organizations/<org>/settings/apps/<app>/permissions`.
+2. Every organization or account that installed the app then has to approve the new permission.
+   GitHub asks its owners by email and shows a prompt on the installation's settings page. Until
+   they approve, the installation keeps the old permissions
+   ([docs](https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration)).
+
+Nothing else depends on it. Without the permission Spotlane behaves as before: a job whose machine is
+lost fails, and its record says that the app needs Actions write. The rerun endpoint and its
+permission are documented
+[here](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps?apiVersion=2022-11-28).
+To keep Actions at read on purpose, leave the permission as it is, or add `retry=false` to the labels.

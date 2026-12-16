@@ -18,6 +18,7 @@ import (
 
 	"github.com/spotlane/spotlane/pkg/agent/clock"
 	"github.com/spotlane/spotlane/pkg/agent/cloud"
+	"github.com/spotlane/spotlane/pkg/agent/ghcache"
 	"github.com/spotlane/spotlane/pkg/agent/retry"
 	"github.com/spotlane/spotlane/pkg/agentapi"
 )
@@ -37,6 +38,7 @@ type Agent struct {
 	Executor   Executor
 	Sampler    Sampler
 	Shutdowner Shutdowner
+	Persister  Persister
 	Downloader *Downloader
 	Stdout     io.Writer
 	Stderr     io.Writer
@@ -46,6 +48,8 @@ type Agent struct {
 	Host       func(ctx context.Context, diskPath string) HostFacts
 
 	ImageInfoPath string
+	Command       CommandRunner
+	Tmpfs         Tmpfs
 
 	HeartbeatInterval time.Duration
 	SampleInterval    time.Duration
@@ -58,6 +62,14 @@ type Agent struct {
 	provider cloud.Provider
 	seq      atomic.Int64
 	intr     sync.Once
+
+	wasInterrupted atomic.Bool
+	sticky         *stickyDisk
+	stickyRoot     string
+	stickyGOOS     string
+
+	Cache       CacheOptions
+	cacheServer *ghcache.Server
 }
 
 func (a *Agent) defaults() {
@@ -79,6 +91,9 @@ func (a *Agent) defaults() {
 	if a.Shutdowner == nil {
 		a.Shutdowner = NoopShutdowner{}
 	}
+	if a.Persister == nil {
+		a.Persister = SystemdPersister{}
+	}
 	if a.Stdout == nil {
 		a.Stdout = os.Stdout
 	}
@@ -98,7 +113,7 @@ func (a *Agent) defaults() {
 		a.Host = HostFactsFor
 	}
 	if a.ImageInfoPath == "" {
-		a.ImageInfoPath = DefaultImageInfoPath
+		a.ImageInfoPath = DefaultImageInfoPath()
 	}
 	if a.HeartbeatInterval <= 0 {
 		a.HeartbeatInterval = 30 * time.Second
@@ -182,6 +197,12 @@ func (a *Agent) Run(ctx context.Context) (int, error) {
 		UserAgent: "spotlane-agent/" + a.Version,
 	}
 
+	if agentapi.IsPoolToken(a.Config.Token) {
+		if err := a.standby(ctx); err != nil {
+			return 1, err
+		}
+	}
+
 	boot, err := a.client.Bootstrap(ctx, a.Retry)
 	if err != nil {
 		return 1, fmt.Errorf("agent: bootstrap: %w", err)
@@ -216,6 +237,7 @@ func (a *Agent) Run(ctx context.Context) (int, error) {
 		bg.Wait()
 	}
 
+	defer a.stopCache(ctx)
 	spec, err := a.prepare(runCtx, boot)
 	if err != nil {
 		reason := agentapi.ReasonSetup + ": " + err.Error()
@@ -240,8 +262,10 @@ func (a *Agent) Run(ctx context.Context) (int, error) {
 		}
 	}
 	log.Info("runner exited", "exitCode", code, "reason", reason)
+	a.stopCache(ctx)
+	clean := a.releaseSticky(ctx, reason)
 	stopAll()
-	a.finish(ctx, code, reason)
+	a.finishJob(ctx, code, reason, clean)
 	a.afterFinish(ctx, runCtx)
 	switch {
 	case execErr != nil:
@@ -284,6 +308,7 @@ func (a *Agent) prepare(ctx context.Context, b *agentapi.Bootstrap) (ExecSpec, e
 	if ru != nil && !credentialsSupported {
 		return ExecSpec{}, fmt.Errorf("%w: switching to %q is not supported on %s", ErrRunAs, ru.Name, runtime.GOOS)
 	}
+	a.mountTmpfs(ctx, b)
 	if err := os.MkdirAll(a.Config.WorkDir, 0o755); err != nil {
 		return ExecSpec{}, fmt.Errorf("agent: work dir: %w", err)
 	}
@@ -292,10 +317,12 @@ func (a *Agent) prepare(ctx context.Context, b *agentapi.Bootstrap) (ExecSpec, e
 			return ExecSpec{}, err
 		}
 	}
+	stickyEnv := a.mountSticky(ctx, b, ru)
 	path := b.Command[0]
 	if !filepath.IsAbs(path) && strings.ContainsAny(path, `/\`) {
 		path = filepath.Join(a.Config.WorkDir, filepath.FromSlash(path))
 	}
+	a.startCache(ctx, b, path)
 	a.setupInfo(ctx, b, path)
 	env := a.Environ()
 	if ru != nil {
@@ -309,7 +336,7 @@ func (a *Agent) prepare(ctx context.Context, b *agentapi.Bootstrap) (ExecSpec, e
 		Path:   path,
 		Args:   b.Command[1:],
 		Dir:    a.Config.WorkDir,
-		Env:    buildEnv(env, b.Env),
+		Env:    buildEnv(append(slices.Clip(env), stickyEnv...), b.Env),
 		Stdout: a.Stdout,
 		Stderr: a.Stderr,
 		User:   ru,
@@ -344,21 +371,31 @@ func buildEnv(base []string, extra map[string]string) []string {
 }
 
 func (a *Agent) post(ctx context.Context, kind agentapi.EventKind, exitCode *int, reason string, p retry.Policy) error {
-	ev := agentapi.Event{Kind: kind, At: a.Clock.Now().UTC(), ExitCode: exitCode, Reason: reason, Seq: a.seq.Add(1)}
+	return a.postEvent(ctx, agentapi.Event{Kind: kind, ExitCode: exitCode, Reason: reason}, p)
+}
+
+func (a *Agent) postEvent(ctx context.Context, ev agentapi.Event, p retry.Policy) error {
+	ev.At, ev.Seq = a.Clock.Now().UTC(), a.seq.Add(1)
 	err := a.client.PostEvent(ctx, p, ev)
 	if err != nil {
-		a.Logger.Warn("event post failed", "kind", kind, "seq", ev.Seq, "err", err)
+		a.Logger.Warn("event post failed", "kind", ev.Kind, "seq", ev.Seq, "err", err)
 	}
 	return err
 }
 
 func (a *Agent) finish(ctx context.Context, code int, reason string) {
+	a.finishJob(ctx, code, reason, false)
+}
+
+func (a *Agent) finishJob(ctx context.Context, code int, reason string, stickyClean bool) {
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.FinalTimeout)
 	defer cancel()
-	_ = a.post(fctx, agentapi.EventFinished, &code, reason, a.policy(0, a.FinalTimeout))
+	ev := agentapi.Event{Kind: agentapi.EventFinished, ExitCode: &code, Reason: reason, StickyClean: stickyClean && !a.wasInterrupted.Load()}
+	_ = a.postEvent(fctx, ev, a.policy(0, a.FinalTimeout))
 }
 
 func (a *Agent) interrupted(ctx context.Context, n cloud.Notice) {
+	a.wasInterrupted.Store(true)
 	a.intr.Do(func() {
 		a.Logger.Warn("interruption notice", "cloud", n.Cloud, "kind", n.Kind, "detail", n.Detail)
 		ictx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)

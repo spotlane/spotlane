@@ -27,6 +27,24 @@ type Range struct {
 	Max int `json:"max,omitempty"`
 }
 
+const (
+	ExtraCache      = "s3-cache"
+	ExtraCacheAlias = "cache"
+	ExtraTmpfs      = "tmpfs"
+)
+
+type Disk struct {
+	SizeGiB       int    `json:"sizeGiB,omitempty"`
+	Type          string `json:"type,omitempty"`
+	ThroughputMBs int    `json:"throughputMBs,omitempty"`
+	IOPS          int    `json:"iops,omitempty"`
+}
+
+type Sticky struct {
+	Name string `json:"name,omitempty"`
+	Disk
+}
+
 type JobSpec struct {
 	RunID    string `json:"runId"`
 	Runner   string `json:"runner,omitempty"`
@@ -39,7 +57,12 @@ type JobSpec struct {
 	GPU      int    `json:"gpu,omitempty"`
 	GPUModel string `json:"gpuModel,omitempty"`
 
-	DiskGiB  int      `json:"diskGiB,omitempty"`
+	DiskGiB           int     `json:"diskGiB,omitempty"`
+	DiskType          string  `json:"diskType,omitempty"`
+	DiskThroughputMBs int     `json:"diskThroughputMBs,omitempty"`
+	DiskIOPS          int     `json:"diskIops,omitempty"`
+	Sticky            *Sticky `json:"sticky,omitempty"`
+
 	Families []string `json:"families,omitempty"`
 	Image    string   `json:"image,omitempty"`
 
@@ -48,6 +71,8 @@ type JobSpec struct {
 	Spot    SpotMode `json:"spot,omitempty"`
 	Private bool     `json:"private,omitempty"`
 	Extras  []string `json:"extras,omitempty"`
+	Pool    string   `json:"pool,omitempty"`
+	NoRetry bool     `json:"noRetry,omitempty"`
 
 	Unknown map[string]string `json:"unknown,omitempty"`
 }
@@ -57,6 +82,9 @@ var ErrNotSpotlane = errors.New("labels: no spotlane label")
 func Find(jobLabels []string) (*JobSpec, error) {
 	for _, l := range jobLabels {
 		if strings.HasPrefix(l, "spotlane=") {
+			if err := CheckPool(l); err != nil {
+				return nil, err
+			}
 			return Parse(l)
 		}
 	}
@@ -109,9 +137,22 @@ func (s *JobSpec) set(k, v string) error {
 	case "gpu-model":
 		s.GPUModel = v
 	case "disk", "volume":
-
-		size, _, _ := strings.Cut(v, ":")
-		s.DiskGiB, err = strconv.Atoi(strings.TrimSuffix(strings.ToLower(size), "gb"))
+		var d Disk
+		d, err = ParseDisk(v)
+		s.DiskGiB, s.DiskType, s.DiskThroughputMBs, s.DiskIOPS = d.SizeGiB, d.Type, d.ThroughputMBs, d.IOPS
+	case "sticky":
+		s.Sticky, err = ParseSticky(v)
+	case "pool":
+		s.Pool = v
+	case "retry":
+		switch v {
+		case "when-interrupted", "true":
+			s.NoRetry = false
+		case "false":
+			s.NoRetry = true
+		default:
+			err = fmt.Errorf("unknown retry mode %q", v)
+		}
 	case "family":
 		s.Families = splitList(v)
 	case "image":
@@ -141,7 +182,9 @@ func parseRange(v string) (Range, error) {
 		n, err := strconv.Atoi(lo)
 		return Range{Min: n}, err
 	}
-	lo, hi, isRange = strings.Cut(v, "-")
+	if !isRange {
+		lo, hi, isRange = strings.Cut(v, "-")
+	}
 	min, err := strconv.Atoi(lo)
 	if err != nil {
 		return Range{}, err

@@ -13,6 +13,9 @@ locals {
   builder_image = var.artifact_registry_mirror ? "${local.mirror_prefix}${trimprefix(var.runner_image_builder, local.ghcr_prefix)}" : var.runner_image_builder
   builder_token = "b${substr(sha256(jsonencode([var.runner_image_builder, var.runner_image_build_images])), 0, 15)}"
 
+  build_windows      = length([for i in var.runner_image_build_images : i if startswith(i, "windows")]) > 0
+  build_access_ports = local.build_windows ? ["22", "5986"] : ["22"]
+
   built_images = local.image_build ? {
     for i in var.runner_image_build_images : i => "projects/${var.project_id}/global/images/family/spotlane-${i}"
   } : {}
@@ -63,6 +66,7 @@ locals {
     ],
     local.shared_vpc ? [] : ["compute.networks.get", "compute.subnetworks.get", "compute.subnetworks.use"],
     var.runner_image_build_os_login ? ["compute.instances.osAdminLogin", "compute.instances.osLogin"] : [],
+    local.build_windows ? ["compute.instances.getSerialPortOutput"] : [],
   ))
 }
 
@@ -118,7 +122,7 @@ resource "google_compute_firewall" "build_ssh" {
 
   name                    = "${var.name}-build-ssh"
   network                 = google_compute_network.runners[0].id
-  description             = "SSH from the image builder job (Direct VPC egress in the runner subnet) to the temporary build VMs only."
+  description             = "SSH (and WinRM over HTTPS for Windows images) from the image builder job (Direct VPC egress in the runner subnet) to the temporary build VMs only."
   direction               = "INGRESS"
   priority                = 1000
   source_ranges           = [local.build_cidr]
@@ -126,7 +130,7 @@ resource "google_compute_firewall" "build_ssh" {
 
   allow {
     protocol = "tcp"
-    ports    = ["22"]
+    ports    = local.build_access_ports
   }
 }
 

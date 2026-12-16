@@ -32,9 +32,8 @@ func (s *JobSpec) Label() string {
 		add("gpu", strconv.Itoa(s.GPU))
 	}
 	add("gpu-model", s.GPUModel)
-	if s.DiskGiB > 0 {
-		add("disk", strconv.Itoa(s.DiskGiB))
-	}
+	add("disk", s.Disk().String())
+	add("sticky", s.Sticky.String())
 	add("family", strings.Join(s.Families, ","))
 	add("image", s.Image)
 	add("cloud", strings.Join(s.Clouds, ","))
@@ -44,10 +43,18 @@ func (s *JobSpec) Label() string {
 		add("private", "true")
 	}
 	add("extras", strings.Join(s.Extras, ","))
+	add("pool", s.Pool)
+	if s.NoRetry {
+		add("retry", "false")
+	}
 	for _, k := range slices.Sorted(maps.Keys(s.Unknown)) {
 		add(k, s.Unknown[k])
 	}
 	return b.String()
+}
+
+func (s *JobSpec) Disk() Disk {
+	return Disk{SizeGiB: s.DiskGiB, Type: s.DiskType, ThroughputMBs: s.DiskThroughputMBs, IOPS: s.DiskIOPS}
 }
 
 func (r Range) String() string {

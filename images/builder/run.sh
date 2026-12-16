@@ -32,10 +32,12 @@ sha256() {
 }
 
 source_for() {
+  local family=ubuntu
+  [[ "$2" != windows* ]] || family=windows
   case "$1" in
-    aws) echo amazon-ebs.ubuntu ;;
-    gcp) echo googlecompute.ubuntu ;;
-    azure) echo azure-arm.ubuntu ;;
+    aws) echo "amazon-ebs.$family" ;;
+    gcp) echo "googlecompute.$family" ;;
+    azure) echo "azure-arm.$family" ;;
   esac
 }
 
@@ -56,7 +58,7 @@ validate() {
   [[ "$aws_prefix" =~ ^(/[A-Za-z0-9_.-]+)+$ ]] || die "SPOTLANE_AWS_PARAMETER_PREFIX '$aws_prefix' is not a parameter path"
   local img count=0
   for img in $images; do
-    [[ "$img" =~ ^ubuntu[0-9]{2}-full-(x64|arm64)$ ]] || die "unsupported image '$img'"
+    [[ "$img" =~ ^(ubuntu[0-9]{2}-full-(x64|arm64)|ubuntu24-gpu-x64|windows25-full-x64)$ ]] || die "unsupported image '$img'"
     [[ -f "$root/vars/$img.pkrvars.hcl" ]] || die "no var file for image '$img'"
     count=$((count + 1))
   done
@@ -68,6 +70,7 @@ binary_for() {
   goarch="$arch"
   [[ "$arch" == x64 ]] && goarch=amd64
   local bin="$bindir/spotlane-linux-$goarch"
+  [[ "$1" != windows* ]] || bin="$bindir/spotlane-windows-$goarch.exe"
   [[ -f "$bin" ]] || die "missing $bin"
   echo "$bin"
 }
@@ -78,7 +81,7 @@ build_one() {
   sum="$(sha256 "$bin")"
   packer build \
     -color=false \
-    -only="spotlane.$(source_for "$cloud")" \
+    -only="spotlane.$(source_for "$cloud" "$img")" \
     -var-file="$root/vars/$img.pkrvars.hcl" \
     -var "spotlane_binary=$bin" \
     -var "spotlane_sha256=$sum" \

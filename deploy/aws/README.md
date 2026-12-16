@@ -25,9 +25,10 @@ agent on VM ─▶ Function URL ─┘        ▲   ▲                  │
 | `AWS::Lambda::EventSourceMapping` | Queue → function, `ReportBatchItemFailures`, batch 5, no batching window, max concurrency 10. |
 | `AWS::Scheduler::Schedule` | `rate(1 minute)`, flexible window off, no retries (the next tick follows anyway). |
 | `AWS::S3::Bucket` | Private (public access block, bucket-owner-enforced), SSE-S3, TLS-only policy, lifecycle: `telemetry/` 30 days, `bootstrap/` 7 days. Retained on delete. |
+| `AWS::S3::Bucket` (cache) | Same settings. Lifecycle: `cache/` after `CacheRetentionDays`, unfinished multipart uploads after 1 day. Retained on delete. |
 | `AWS::SecretsManager::Secret` | `token-key`, `internal-key`, `auth/admin-token` and `auth/session-keys` generated at deploy time (64 letters and digits). Empty placeholders for the CI provider's secrets and, for a confidential OIDC client, `auth/oidc-client-secret`. |
 | `AWS::SSM::Parameter` | `/<stack>/server.yaml`, the server config (no secrets in it). |
-| VPC (optional) | When `ExistingSubnetMap` is empty: one VPC, 2 or 3 public subnets (one per AZ, public IPv4 on launch), an internet gateway, an egress-only security group. No NAT gateway. |
+| VPC (optional) | When `ExistingSubnetMap` is empty: one VPC, 2 or 3 public subnets (one per AZ, public IPv4 on launch), an internet gateway, an egress-only security group. With `CreatePrivateSubnets=true` also one private subnet per AZ, a route table, one NAT gateway and its Elastic IP. |
 | IAM | Lambda execution role (least privilege, below), runner role + instance profile with no permissions, scheduler role (`lambda:InvokeFunction` on the function only), image copy roles (CodeBuild push to the stack's repositories only; custom resource runs that one build project and starts the runner image build), runner image build role (EC2 actions limited to resources tagged `spotlane-builder=installer`, SSM writes under the image path) and its scheduler role. |
 
 ## Why plain CloudFormation and not SAM
@@ -101,15 +102,20 @@ With the template from `main`, add
 | `RunnerImageBuilderSourceImage` | release's image (none on `main`) | Image builder container to copy, by digest, linux/amd64 or an index containing it. |
 | `RunnerImageBuildSchedule` | `cron(0 3 ? * SUN *)` | EventBridge Scheduler expression (UTC) for the periodic rebuild; empty disables it. |
 | `RunnerImageKeep` | `3` | AMIs kept per image; older ones built by this stack are deregistered and their snapshots deleted. |
+| `RunnerImageBuildGpu` | `false` | Also build `ubuntu24-gpu-x64` and add it to the server. Builds on a `g4dn.xlarge`; needs 4 vCPU of the "Running On-Demand G and VT instances" quota. Runners need quota for their own GPU types (On-Demand and Spot are separate). |
+| `RunnerImageBuildWindows` | `false` | Also build `windows25-full-x64` and add it to the server. Builds on an `m7i.xlarge` at the Windows rate and adds `ec2:GetPasswordData` to the build role. |
 | `RunnerImageBuildSubnetId` | empty | Subnet for the temporary build VM. Empty uses the first created subnet; required with `ExistingSubnetMap`. |
 | `PricingRegion` | `us-east-1` | Price List Query API endpoint (`us-east-1`, `eu-central-1`, `ap-south-1`). |
 | `CreateSpotServiceLinkedRole` | `false` | See "Before you deploy". |
 | `ExistingSubnetMap` | empty | `az=subnet-id` pairs, comma separated, for example `eu-west-1a=subnet-0abc,eu-west-1b=subnet-0def`. Empty creates the VPC. Subnets must give instances a route to the internet (public IP + IGW, or NAT). |
 | `ExistingSecurityGroupIds` | empty | Runner security groups with existing subnets; empty uses the VPC default group. |
+| `ExistingPrivateSubnetMap` | empty | With `ExistingSubnetMap`: `az=subnet-id` pairs for jobs labelled `private=true`. They need a route to a NAT gateway and must be in the same VPC as the security groups. |
+| `CreatePrivateSubnets` | `false` | Created VPC only: private subnets and a NAT gateway for `private=true` jobs (see [Jobs without a public IP](#jobs-without-a-public-ip-privatetrue)). Needs a `VpcCidr` of `/16` or `/17`. |
 | `VpcCidr` / `AvailabilityZoneCount` | `10.42.0.0/16` / `3` | Created VPC only; `/20` per subnet. Use 2 in Regions with two AZs. |
 | `LambdaMemoryMB` | 512 | Function memory (CPU scales with it). |
 | `QueueBatchSize` / `QueueMaxConcurrency` | 5 / 10 | SQS event source tuning. Concurrency caps parallel EC2 API calls. |
 | `LogRetentionDays` / `TelemetryRetentionDays` | 14 / 30 | CloudWatch Logs retention / S3 `telemetry/` expiry. |
+| `ObjectStorageCache` / `CacheRetentionDays` | `true` / 10 | S3 bucket for GitHub Actions jobs labelled `extras=s3-cache`, and the days before an entry expires. Created only with `CIProvider=github`; free until a job uses it. |
 | `OidcIssuer` | empty | OpenID Connect issuer URL, exactly as the provider's discovery document states it. Empty: sign-in with the admin token only. |
 | `OidcClientId` | empty | Client ID registered at the provider. Required with `OidcIssuer`. |
 | `OidcConfidentialClient` | `false` | `true` creates `<stack>/auth/oidc-client-secret` and sets `clientSecretName`; `false` is a public client (PKCE only). |
@@ -222,7 +228,7 @@ aws codebuild start-build --project-name <stack>-runner-images (manual)         
 - **Build environment.** CodeBuild `LINUX_CONTAINER` / `BUILD_GENERAL1_SMALL` running the copied
   builder image (pulled with the service role), not privileged, not in a VPC, 240 min build timeout,
   60 min queue timeout. Environment: `SPOTLANE_CLOUD=aws`,
-  `SPOTLANE_IMAGES="ubuntu24-full-x64 ubuntu24-full-arm64"`, `SPOTLANE_KEEP=<RunnerImageKeep>`,
+  `SPOTLANE_IMAGES="ubuntu24-full-x64 ubuntu24-full-arm64"` (plus the opt-in images), `SPOTLANE_KEEP=<RunnerImageKeep>`,
   `SPOTLANE_AWS_PARAMETER_PREFIX=<RunnerImageParameterPrefix>images`, `PKR_VAR_aws_region=<stack
   Region>`, `PKR_VAR_aws_subnet_id=<build subnet>`. Packer uses the CodeBuild container credentials.
 - **Network requirement.** Packer launches one temporary instance per image (`c7i.large` and
@@ -296,8 +302,8 @@ auth:
 
    GitLab: `spotlane/gitlab/api-token`, `spotlane/gitlab/webhook-secret`. Buildkite:
    `spotlane/buildkite/webhook-secret`, `spotlane/buildkite/agent-token`, and optionally
-   `spotlane/buildkite/api-token` (REST API token with `read_build_logs`, used only to read job logs
-   for failure triage; leave it empty to skip).
+   `spotlane/buildkite/api-token` (REST API token with `read_build_logs` for failure triage, and
+   `read_builds` and `write_builds` to retry jobs whose machine was lost; leave it empty to skip both).
    You can also enter them in the setup wizard while signed in with the admin token; the control
    plane role can write exactly these secrets.
 3. Optional OIDC: register a client at your provider with the `OidcRedirectURI` output as redirect
@@ -479,11 +485,17 @@ list.
 | Secrets | `secretsmanager:GetSecretValue` | `secret:<stack>/*` | `Secrets.Get` |
 | WriteSecrets | `secretsmanager:PutSecretValue` | the ARNs of `auth/session-keys` and the enabled CI provider's two secrets | `Secrets.Put`: session-key rotation, setup wizard `POST /api/v1/setup/secrets` |
 | BlobObjects / BlobList | `s3:GetObject`, `PutObject`, `DeleteObject` / `s3:ListBucket` | bucket objects / bucket | `Blobs` (`ListBucket` makes a missing key a 404 instead of 403) |
-| Discover | `ec2:DescribeInstanceTypes`, `DescribeSpotPriceHistory`, `DescribeImages`, `DescribeInstances`, `pricing:GetProducts` | `*` (these actions have no resource-level permissions) | offerings, root device, `ListManaged` |
+| CacheObjects / CacheList | `s3:GetObject`, `PutObject`, `DeleteObject`, `AbortMultipartUpload` / `s3:ListBucket` | `cache/*` in the cache bucket / cache bucket | `CacheBucket`, with `ObjectStorageCache=true` only. Runner VMs get presigned URLs, no role |
+| Discover | `ec2:DescribeInstanceTypes`, `DescribeSpotPriceHistory`, `DescribeImages`, `DescribeInstances`, `DescribeSnapshots`, `pricing:GetProducts` | `*` (these actions have no resource-level permissions) | offerings, root device, `ListManaged` |
 | LaunchTaggedOnly | `ec2:RunInstances` | `instance/*`, `volume/*` with `aws:RequestTag/spotlane-managed = true` | `Launch` |
 | LaunchSupportingResources | `ec2:RunInstances` | images, subnets, security groups, network interfaces, spot requests in this Region/account | `Launch` |
 | TagOnLaunch | `ec2:CreateTags` | instance, volume, spot request, only with `ec2:CreateAction = RunInstances` | tag-on-create |
 | TerminateManagedOnly | `ec2:TerminateInstances` | instances tagged `spotlane-managed = true` | `Terminate`, reaper |
+| RestoreManagedSnapshots | `ec2:RunInstances` | snapshots tagged `spotlane-managed = true` | sticky disk restored at launch |
+| SnapshotManagedVolumes, CreateTaggedSnapshots | `ec2:CreateSnapshot` | source volume tagged `spotlane-managed = true`; new snapshot with the same request tag | sticky disk save |
+| TagOnSnapshot | `ec2:CreateTags` | snapshots, only with `ec2:CreateAction = CreateSnapshot` | tag-on-create |
+| DeleteManagedSnapshots | `ec2:DeleteSnapshot` | snapshots tagged `spotlane-managed = true` | sticky disk retention |
+| StopStartManagedOnly | `ec2:StopInstances`, `ec2:StartInstances` | instances tagged `spotlane-managed = true` | stopped standbys of warm pools |
 | PassRunnerRole | `iam:PassRole` | runner role, `iam:PassedToService = ec2.amazonaws.com` | instance profile on launch |
 | ResolveRunnerImageParameters | `ssm:GetParameter`, `ssm:GetParameters` | `parameter/aws/service/*`, `parameter<RunnerImageParameterPrefix>*` | the server resolves parameter image references to AMI IDs with `GetParameter`; `GetParameters` covers `resolve:ssm:` pass-through when no SSM client is configured |
 
@@ -523,6 +535,7 @@ that `run.sh` passes to Packer (`run_tags`, AMI and snapshot tags):
 | CreateTemporaryAccess | `ec2:CreateKeyPair`, `CreateSecurityGroup` | key pairs, security groups with the request tag |
 | CreateSecurityGroupInVpc | `ec2:CreateSecurityGroup` | the stack's VPC; any VPC in the account with `RunnerImageBuildSubnetId` |
 | TagOnCreate | `ec2:CreateTags` | only with `ec2:CreateAction` = `RunInstances`, `CreateKeyPair`, `CreateSecurityGroup` or `CreateImage` and the request tag |
+| ReadWindowsBuildPassword (only with `RunnerImageBuildWindows`) | `ec2:GetPasswordData` | instances tagged `spotlane-builder=installer` |
 | TagBuiltImages | `ec2:CreateTags` | AMIs and snapshots already tagged `spotlane-builder=installer` |
 | ManageTemporaryAccess | `ec2:AuthorizeSecurityGroupIngress`, `DeleteSecurityGroup`, `DeleteKeyPair` | tagged security groups and key pairs |
 | ManageBuildInstance | `ec2:StopInstances`, `TerminateInstances`, `ModifyInstanceAttribute`, `CreateImage` | tagged instances |
@@ -611,7 +624,22 @@ plus per-VM overheads, excluding the VM's own hourly price (pass-through EC2 spo
 
 The control plane itself is about $0.13 per 1,000 jobs; the public IPv4 address and root volume
 of each runner dominate. Using existing subnets with a NAT gateway removes the IPv4 charge but a NAT
-gateway costs far more at low volume, so the template does not create one.
+gateway costs far more at low volume, so the template creates one only
+with `CreatePrivateSubnets=true`.
+
+## Jobs without a public IP (`private=true`)
+
+A job labelled `private=true` launches only in the subnets under `privateSubnets` in `server.yaml`,
+with `AssociatePublicIpAddress=false` set on its network interface. Other jobs never use those subnets.
+With no private subnets configured, such a job is not placed on AWS; if no other cloud can take it
+either, it fails with a message that names this setting. It never falls back to a public IP.
+
+- Created VPC: `CreatePrivateSubnets=true` adds one `/20` private subnet per AZ and a single public NAT
+  gateway in the first AZ. The gateway bills per hour even when idle, plus per GB processed, and traffic
+  from the other AZs also pays cross-AZ transfer. If that AZ fails, private jobs lose egress; for one
+  gateway per AZ, bring your own subnets.
+- Existing network: list your private subnets in `ExistingPrivateSubnetMap`. The template cannot check
+  that they route to a [NAT gateway](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html).
 
 ## Upgrade and rollback
 
@@ -670,7 +698,7 @@ gateway costs far more at low volume, so the template does not create one.
 
 | Deleted | Retained (delete manually if unwanted) |
 |---|---|
-| Lambda functions, Function URL, permissions, event source mapping, schedules, queues (and their messages), SSM parameter, log groups, IAM roles, VPC/subnets/IGW/SG, all secrets, the image copy and runner image build projects, the stack's ECR repositories and their images | DynamoDB table (job history), S3 bucket (telemetry; must be emptied before it can be deleted), `AWSServiceRoleForEC2Spot` if created here, images in a `ServerImageUri` repository, AMIs and their snapshots (built ones are tagged `spotlane-builder=installer`), the parameters under `<RunnerImageParameterPrefix>images/` |
+| Lambda functions, Function URL, permissions, event source mapping, schedules, queues (and their messages), SSM parameter, log groups, IAM roles, VPC/subnets/IGW/SG, all secrets, the image copy and runner image build projects, the stack's ECR repositories and their images | DynamoDB table (job history), S3 buckets (telemetry and cache; must be emptied before they can be deleted; also kept when `ObjectStorageCache` is turned off), `AWSServiceRoleForEC2Spot` if created here, images in a `ServerImageUri` repository, AMIs and their snapshots (built ones are tagged `spotlane-builder=installer`), the parameters under `<RunnerImageParameterPrefix>images/` |
 
 Wait for a running runner image build to finish (or stop it) before deleting the stack: deleting
 the VPC fails while a build VM is still in it, and a build that loses its role midway can leave the
@@ -701,7 +729,7 @@ The CloudFormation reference does not document which recovery window stack delet
   directly into Secrets Manager, never as stack parameters.
 - Runner VMs: IMDSv2 required (set by the server at launch), no inbound rules, an IAM role with no
   permissions. Jobs on the VMs are untrusted CI code; keep the runner role empty unless needed.
-- The control plane can only terminate instances tagged `spotlane-managed=true` and can only
+- The control plane can only terminate, stop and start instances tagged `spotlane-managed=true` and can only
   launch instances that carry that tag. Anyone who can tag your instances with it can get them
   reaped; restrict `ec2:CreateTags` for that key in other policies if that matters.
 - S3 and SQS deny non-TLS access; the bucket blocks all public access and disables ACLs.

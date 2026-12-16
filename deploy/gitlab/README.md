@@ -22,8 +22,13 @@ together with `groupID: <group id>` (runners are created for that group).
 ## Access token and secrets
 
 Create a personal, group or project access token with the scopes `create_runner`, `manage_runner`
-and `read_api`. The token's user needs the Owner role (or Maintainer to delete project runners) on
-the projects or group Spotlane serves. `read_api` is also what lets failure triage read job logs.
+and `api`. The token's user needs the Owner role (or Maintainer to delete project runners) on
+the projects or group Spotlane serves. The `api` scope is what lets Spotlane
+retry a job whose machine was lost (spot interruption); GitLab documents no narrower scope for
+[retrying a job](https://docs.gitlab.com/api/jobs/). It grants full API access to everything the token
+can reach, so prefer a project or group token over a personal one. With `read_api` instead, everything
+else works, including job logs for failure triage, and a job whose machine is lost stays failed with a
+message that says why.
 
 | Secret | Value |
 |---|---|
@@ -71,4 +76,6 @@ removed. Always use a `spotlane=` tag; untagged jobs are not served.
 - **Webhook returns 503**: GitLab is enabled but `gitlab/api-token` or `gitlab/webhook-secret` is
   missing. Store both under **Setup → CI provider**.
 - **403 when creating runners**: the token lacks `create_runner` or the user lacks the Owner role.
+- **Job not retried after an interruption**: the token has `read_api` instead of `api`, or its user
+  cannot run the job (Developer role, or access to a protected branch or environment).
 - **Runner left over in GitLab**: deletion needs `manage_runner`; Spotlane retries cleanup.

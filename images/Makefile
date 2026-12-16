@@ -14,13 +14,16 @@ space := $(empty) $(empty)
 
 ARCH    = $(lastword $(subst -, ,$(IMAGE)))
 GOARCH  = $(if $(filter x64,$(ARCH)),amd64,$(ARCH))
-BIN     = build/spotlane-linux-$(GOARCH)
+FAMILY  = $(if $(filter windows%,$(IMAGE)),windows,ubuntu)
+GOOS    = $(if $(filter windows,$(FAMILY)),windows,linux)
+BIN     = build/spotlane-$(GOOS)-$(GOARCH)$(if $(filter windows,$(GOOS)),.exe)
 SHA256  := $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || echo "shasum -a 256")
 
-SOURCE_aws   := amazon-ebs.ubuntu
-SOURCE_gcp   := googlecompute.ubuntu
-SOURCE_azure := azure-arm.ubuntu
-ONLY = $(if $(filter all,$(CLOUD)),,-only=$(subst $(space),$(comma),$(foreach c,$(subst $(comma),$(space),$(CLOUD)),*.$(SOURCE_$(c)))))
+SOURCE_aws   := amazon-ebs
+SOURCE_gcp   := googlecompute
+SOURCE_azure := azure-arm
+CLOUDS = $(if $(filter all,$(CLOUD)),aws gcp azure,$(subst $(comma),$(space),$(CLOUD)))
+ONLY   = -only=$(subst $(space),$(comma),$(strip $(foreach c,$(CLOUDS),*.$(SOURCE_$(c)).$(FAMILY))))
 
 PACKER_VARS = -var-file=vars/$(IMAGE).pkrvars.hcl \
 	$(if $(wildcard $(CLOUD_VARS)),-var-file=$(CLOUD_VARS)) \
@@ -32,13 +35,14 @@ PACKER_VARS = -var-file=vars/$(IMAGE).pkrvars.hcl \
 help:
 	@echo "make build IMAGE=ubuntu24-full-x64 CLOUD=aws|gcp|azure|all|aws,gcp"
 	@echo "make build-all IMAGES='ubuntu24-full-x64 ubuntu24-full-arm64' CLOUD=all"
+	@echo "make build IMAGE=ubuntu24-gpu-x64|windows25-full-x64 CLOUD=...   (opt-in: GPU build VM, Windows licence)"
 	@echo "make images-yaml [MANIFEST_FLAGS='--azure-community-gallery <public name>']"
 	@echo "make check   (packer fmt -check, packer validate -syntax-only, shellcheck)"
 
 binary:
 	@mkdir -p build
-	$(MAKE) -C .. cross-$(GOARCH) VERSION=$(VERSION)
-	cp ../bin/spotlane-linux-$(GOARCH) $(BIN)
+	$(MAKE) -C .. $(if $(filter windows,$(GOOS)),cross-windows,cross-$(GOARCH)) VERSION=$(VERSION)
+	cp ../bin/$(notdir $(BIN)) $(BIN)
 	$(SHA256) $(BIN) | cut -d' ' -f1 > $(BIN).sha256
 
 init:
@@ -53,7 +57,7 @@ fmt-check:
 	$(PACKER) fmt -check -recursive vars
 
 validate:
-	@for img in $(IMAGES) ubuntu22-full-x64 ubuntu22-full-arm64; do \
+	@for img in $(sort $(IMAGES) ubuntu22-full-x64 ubuntu22-full-arm64 ubuntu24-gpu-x64 windows25-full-x64); do \
 		$(PACKER) validate -syntax-only -var-file=vars/$$img.pkrvars.hcl \
 			-var spotlane_binary=/dev/null \
 			-var spotlane_sha256=0000000000000000000000000000000000000000000000000000000000000000 \
@@ -61,7 +65,8 @@ validate:
 	done
 
 lint:
-	shellcheck -x -s bash scripts/*.sh builder/run.sh
+	shellcheck -x -s bash scripts/*.sh builder/run.sh tools/parse-powershell.sh
+	tools/parse-powershell.sh scripts/windows/*.ps1
 	$(PYTHON) -I -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" tools/manifest2images.py
 
 check: fmt-check validate lint

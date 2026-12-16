@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/spotlane/spotlane/pkg/agent/retry"
 	"github.com/spotlane/spotlane/pkg/agentapi"
@@ -59,6 +60,7 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body any) 
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set(agentapi.HeaderFeatures, strings.Join([]string{agentapi.FeatureCache, agentapi.FeatureSticky, agentapi.FeatureTmpfs}, ","))
 	if c.UserAgent != "" {
 		req.Header.Set("User-Agent", c.UserAgent)
 	}

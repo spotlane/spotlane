@@ -1,19 +1,17 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package agent
 
 import "os/exec"
 
-func setProcessGroup(*exec.Cmd) {}
+type processGroup struct{ cmd *exec.Cmd }
 
-func terminateGroup(cmd *exec.Cmd) {
-	if cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
-}
+func newProcessGroup(cmd *exec.Cmd) (*processGroup, error) { return &processGroup{cmd: cmd}, nil }
 
-func killGroup(cmd *exec.Cmd) {
-	if cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
-}
+func (g *processGroup) start() error { return g.cmd.Start() }
+
+func (g *processGroup) terminate() { g.kill() }
+
+func (g *processGroup) kill() { _ = g.cmd.Process.Kill() }
+
+func (g *processGroup) close() {}

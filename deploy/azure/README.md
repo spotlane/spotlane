@@ -34,7 +34,7 @@ job, spot preferred) are created by the server in a separate resource group.
 │  ├─ <prefix>-server  app, ingress external   ├─ [<prefix>-runners-nat + public IP]  (runnerOutbound=natGateway)
 │  └─ <prefix>-tick    job, cron "* * * * *"   └─ spotlane-* VMs, NICs, OS disks (created by the server)
 ├─ Cosmos DB NoSQL serverless: db spotlane / jobs, instances, settings
-├─ Storage (no shared key): queue spotlane, blob container spotlane
+├─ Storage (no shared key): queue spotlane, blob containers spotlane, cache
 ├─ Key Vault (RBAC mode, soft delete 7 days)
 ├─ <prefix>-bootstrap-id + deployment script  (keyMode=script)
 ├─ Log Analytics workspace                    (enableLogs=true)
@@ -115,7 +115,7 @@ Names are `EncodeSecretName()` of the server's logical names (`[a-z0-9]` kept, o
 | `gitlab/webhook-secret` | `gitlab-2fwebhook-2dsecret` | parameter or placeholder |
 | `buildkite/webhook-secret` | `buildkite-2fwebhook-2dsecret` | parameter or placeholder |
 | `buildkite/agent-token` | `buildkite-2fagent-2dtoken` | parameter or placeholder |
-| `buildkite/api-token` | `buildkite-2fapi-2dtoken` | optional `buildkiteApiToken` or placeholder (triage then reads no Buildkite logs) |
+| `buildkite/api-token` | `buildkite-2fapi-2dtoken` | optional `buildkiteApiToken` or placeholder (then triage reads no Buildkite logs and lost jobs are not retried) |
 | `auth/admin-token` | `auth-2fadmin-2dtoken` | generated (64 characters), or `adminToken` with `keyMode=provided` |
 | `auth/session-keys` | `auth-2fsession-2dkeys` | generated (base64 of 48 bytes), or `sessionKey` with `keyMode=provided`; rotated by the server |
 | `auth/oidc-client-secret` | `auth-2foidc-2dclient-2dsecret` | `oidcClientSecret` or placeholder; only with `oidcConfidentialClient=true` |
@@ -254,7 +254,7 @@ URL-encoded raw URL of `azuredeploy.json`.
 | `githubAppId`, `githubClientId` | 0, empty | 0 disables GitHub |
 | `gitlabBaseUrl` | empty | Empty disables GitLab |
 | `buildkiteEnabled` | false | |
-| `githubPrivateKey`, `githubWebhookSecret`, `gitlabApiToken`, `gitlabWebhookSecret`, `buildkiteWebhookSecret`, `buildkiteAgentToken`, `buildkiteApiToken` | empty | Secure. Empty keeps the stored value. `buildkiteApiToken` is optional (`read_build_logs`, failure-triage logs only) |
+| `githubPrivateKey`, `githubWebhookSecret`, `gitlabApiToken`, `gitlabWebhookSecret`, `buildkiteWebhookSecret`, `buildkiteAgentToken`, `buildkiteApiToken` | empty | Secure. Empty keeps the stored value. `buildkiteApiToken` is optional: `read_build_logs` for failure-triage logs, `read_builds` and `write_builds` to retry jobs whose machine was lost |
 | `keyMode` | `script` | `script` or `provided` (see above) |
 | `tokenKey`, `internalKey` | empty | `keyMode=provided` only |
 | `adminToken`, `sessionKey` | empty | `keyMode=provided` only; required on the first deployment, then empty keeps the stored value |
@@ -266,7 +266,7 @@ URL-encoded raw URL of `azuredeploy.json`.
 | `runnerImageBuildOnDeploy` | true | Start a build during deployment when `runnerImageBuilder` or `runnerImageBuildImages` changes |
 | `runnerImageBuildSchedule` | `0 3 * * 0` | Rebuild cron, UTC (Sundays 03:00) |
 | `runnerImageKeep` | 3 | Gallery versions kept per image |
-| `runnerImageBuildImages` | `ubuntu24-full-x64`, `ubuntu24-full-arm64` | Drop arm64 in regions without `Dpsv5` VMs |
+| `runnerImageBuildImages` | `ubuntu24-full-x64`, `ubuntu24-full-arm64` | Drop arm64 in regions without `Dpsv5` VMs. Opt-in: `ubuntu24-gpu-x64` (builds on `Standard_NC4as_T4_v3`, needs NCASv3_T4 quota) and `windows25-full-x64` (builds on `Standard_D4s_v5` at the Windows rate). Both are added to the server config when listed. The GPU image has the CUDA driver; for NVadsA10_v5 or NCv6 build it with `azure_gpu_driver=grid` and set `clouds.azure.gpuDriver: grid` |
 | `runnerImageResourceGroupName`, `runnerImageBuildResourceGroupName` | `<prefix>-images`, `<prefix>-image-build` | Gallery group; dedicated build group (the builder is Contributor on it) |
 | `runnerOsDiskType` | `StandardSSD_LRS` | |
 | `runnerOutbound` | `default` | `default` or `natGateway` (see Networking) |
@@ -276,6 +276,7 @@ URL-encoded raw URL of `azuredeploy.json`.
 | `queueLengthPerReplica` | 20 | KEDA `queueLength` target |
 | `enableTickJob` | true | Needs a server with `tick` |
 | `enableLogs` | true | Log Analytics workspace (30-day retention) |
+| `objectStorageCache`, `cacheRetentionDays` | true, 10 | Blob container for GitHub Actions jobs labelled `extras=s3-cache`, and the days before an entry expires. Needs `githubAppId`; free until a job uses it. Deploys the storage account's lifecycle policy (an account has only one) |
 
 ## Runner images
 
@@ -372,6 +373,10 @@ if you need a fixed egress IP (allow lists), in which case use `runnerOutbound=n
 public IP (~$0.005/hour only while the VM runs) would be the cheapest explicit method but requires
 a driver change (`internal/cloud/azure` does not create public IPs today).
 
+Every runner is private in the sense of the `private=true` label, so the label needs no extra
+configuration on Azure. It also never excludes Azure: the driver cannot see whether the subnet has
+egress, so a subnet you bring yourself needs one of the methods above.
+
 The NSG on the subnet has no custom rules; Azure's default rules deny inbound from the Internet.
 
 ## Identity and least privilege
@@ -386,10 +391,11 @@ scale rule. Roles are derived from the calls in `internal/platform/azure` and `i
 | Queue `spotlane` | Storage Queue Data Message Processor (`8a0f0c08-…`) | `Poller.Receive` / `Delete` (Get/Delete Messages) |
 | Queue `spotlane` | Storage Queue Data Reader (`19e7f393-…`) | KEDA `azure-queue` reads the approximate message count (Get Queue Metadata); a queue-level assignment covers queue properties and metadata |
 | Blob container `spotlane` | Storage Blob Data Contributor (`ba92f5b4-…`) | `Put` / `Get` / `Delete` |
+| Blob container `cache` | Storage Blob Data Contributor (`ba92f5b4-…`) | `CacheBucket`, with `objectStorageCache` only. Runner VMs get a user delegation SAS for one blob, no role |
 | Storage account | Storage Blob Delegator (`db58b8e5-…`) | Get User Delegation Key for `PresignGet` (needs `generateUserDelegationKey` at account scope) |
 | Key Vault | Key Vault Secrets User (`4633458b-…`) | `Secrets.Get` |
 | Each writable secret: `auth-2fsession-2dkeys` and the enabled CI provider's two secrets | Custom "Spotlane secret writer": data action `Microsoft.KeyVault/vaults/secrets/setSecret/action` only | `Secrets.Put` (`SetSecret`, which adds a version): session-key rotation, setup wizard `POST /api/v1/setup/secrets` |
-| Runner resource group | Custom "Spotlane runner operator": `virtualMachines/{read,write,delete}`, `disks/{read,write,delete}`, `networkInterfaces/{read,write,delete,join/action}`, `virtualNetworks/subnets/join/action` | `Launch` (NIC, VM with implicit OS disk), `Terminate` (VM, NIC, disk), `ListManaged` (VM list) |
+| Runner resource group | Custom "Spotlane runner operator": `virtualMachines/{read,write,delete,start/action,deallocate/action,instanceView/read}`, `disks/{read,write,delete,beginGetAccess/action}`, `snapshots/{read,write,delete,beginGetAccess/action}`, `networkInterfaces/{read,write,delete,join/action}`, `virtualNetworks/subnets/join/action` | `Launch` (NIC, VM with implicit OS disk), `Terminate` (VM, NIC, disks), `ListManaged` (VM list), stopping and starting standbys of warm pools, sticky disk snapshots (`disks/beginGetAccess/action` is not granted: it only [returns a SAS URI](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/compute)) |
 | Compute Gallery `<prefix>_images` (`runnerImageBuild=true`) | Reader (`acdd72a7-…`) | VM create with a gallery image id reads the image definition and versions |
 | Subscription | Custom "Spotlane compute reader": `Microsoft.Compute/skus/read`, `Microsoft.Compute/locations/operations/read`, `Microsoft.Compute/locations/diskOperations/read`, `Microsoft.Network/locations/operations/read`, `Microsoft.Network/locations/operationResults/read` | Resource SKUs - List is subscription-scoped; long-running-operation status URLs live under `/subscriptions/<id>/providers/<RP>/locations/...` |
 
@@ -445,7 +451,8 @@ KEDA `azure-queue` with the default `queueLengthStrategy: all` counts visible **
 invisible messages [keda-queue]; `x-ms-approximate-messages-count` is never lower than the real
 count [get-queue-metadata]. Delayed messages (`watch`, 5 min) therefore keep one replica running
 until they are consumed; that is intended (the replica is there to process them). Scaled-to-zero
-apps incur no usage charges [aca-billing].
+apps incur no usage charges [aca-billing]. Hot standbys of a warm pool poll over HTTP every 5 s, so
+the app stays up while a pool has any.
 
 1. `internal/platform/azure`:
    - Add `Raw string` to `Delivery` (the undecoded text) so poison messages can be preserved.
@@ -589,6 +596,10 @@ image-only change:
 az containerapp update -g <prefix>-control-plane -n <prefix>-server --image <image>
 az containerapp job update -g <prefix>-control-plane -n <prefix>-tick --image <image>
 ```
+
+With `objectStorageCache`, the template owns the storage account's lifecycle policy, and an account has
+only one. Rules you added to it yourself are replaced on redeploy: move them elsewhere first, or set
+`objectStorageCache=false`.
 
 `activeRevisionsMode` is `Single` (required with non-HTTP scale rules [aca-scale]): the new revision
 replaces the old one; in-flight queue messages reappear after their lease and are re-processed

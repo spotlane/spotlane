@@ -47,7 +47,9 @@ type Runner struct {
 	GPUModel string          `yaml:"gpuModel,omitempty" json:"gpuModel,omitempty"`
 	Family   []string        `yaml:"family,omitempty" json:"family,omitempty"`
 	Image    string          `yaml:"image,omitempty" json:"image,omitempty"`
-	Disk     int             `yaml:"disk,omitempty" json:"disk,omitempty"`
+	Disk     DiskSpec        `yaml:"disk,omitempty" json:"disk,omitzero"`
+	Sticky   string          `yaml:"sticky,omitempty" json:"sticky,omitempty"`
+	NoRetry  bool            `yaml:"noRetry,omitempty" json:"noRetry,omitempty"`
 	Spot     labels.SpotMode `yaml:"spot,omitempty" json:"spot,omitempty"`
 	Clouds   []string        `yaml:"clouds,omitempty" json:"clouds,omitempty"`
 	Private  bool            `yaml:"private,omitempty" json:"private,omitempty"`
@@ -58,6 +60,7 @@ type Runner struct {
 
 type Pool struct {
 	Runner   string         `yaml:"runner" json:"runner"`
+	Timezone string         `yaml:"timezone,omitempty" json:"timezone,omitempty"`
 	Schedule []PoolSchedule `yaml:"schedule,omitempty" json:"schedule,omitempty"`
 
 	Predictive bool `yaml:"predictive,omitempty" json:"predictive,omitempty"`
@@ -124,6 +127,11 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("config: runner %q uses unknown image %q", name, r.Image)
 			}
 		}
+		if r.Sticky != "" {
+			if _, err := labels.ParseSticky(r.Sticky); err != nil {
+				return fmt.Errorf("config: runner %q sticky: %w", name, err)
+			}
+		}
 		for _, cl := range r.Clouds {
 			if !slices.Contains([]string{"aws", "gcp", "azure"}, cl) {
 				return fmt.Errorf("config: runner %q: unknown cloud %q", name, cl)
@@ -131,8 +139,8 @@ func (c *Config) Validate() error {
 		}
 	}
 	for name, p := range c.Pools {
-		if _, ok := c.Runners[p.Runner]; !ok {
-			return fmt.Errorf("config: pool %q references unknown runner %q", name, p.Runner)
+		if err := c.validatePool(name, p); err != nil {
+			return fmt.Errorf("config: pool %q %w", name, err)
 		}
 	}
 	return nil
@@ -148,6 +156,9 @@ var builtinImages = []string{
 func isBuiltinImage(name string) bool { return slices.Contains(builtinImages, name) }
 
 func (c *Config) Resolve(spec *labels.JobSpec) error {
+	if err := c.resolvePool(spec); err != nil {
+		return err
+	}
 	if spec.Runner == "" {
 		return nil
 	}
@@ -169,7 +180,17 @@ func (c *Config) Resolve(spec *labels.JobSpec) error {
 	}
 	setIfZero(&spec.GPU, r.GPU)
 	setIfZero(&spec.GPUModel, r.GPUModel)
-	setIfZero(&spec.DiskGiB, r.Disk)
+	if spec.DiskGiB == 0 {
+		spec.DiskGiB, spec.DiskType, spec.DiskThroughputMBs, spec.DiskIOPS = r.Disk.SizeGiB, r.Disk.Type, r.Disk.ThroughputMBs, r.Disk.IOPS
+	}
+	if spec.Sticky == nil && r.Sticky != "" {
+		st, err := labels.ParseSticky(r.Sticky)
+		if err != nil {
+			return fmt.Errorf("config: runner %q sticky: %w", spec.Runner, err)
+		}
+		spec.Sticky = st
+	}
+	spec.NoRetry = spec.NoRetry || r.NoRetry
 	setIfZero(&spec.Image, r.Image)
 	if len(spec.Families) == 0 {
 		spec.Families = r.Family

@@ -29,6 +29,7 @@ func sampleInput() SetupInput {
 			EstSeconds:   600,
 			Image:        "ubuntu24-full-arm64",
 			Reasons:      []string{"lowest expected cost of 14 matching offers (spot, interruption risk 0.4%)"},
+			Warnings:     []string{"size=auto has no effect", `label "ram=16" has no effect`},
 			JobURL:       "https://spotlane.example.com/jobs/acme/github/123",
 			Attempt:      2,
 			QueuedAt:     queued,
@@ -44,6 +45,9 @@ func sampleInput() SetupInput {
 func TestBuildSetupInfo(t *testing.T) {
 	got := BuildSetupInfo(sampleInput())
 	want := []SetupGroup{
+		{Group: "Spotlane warnings", Detail: "" +
+			"Warning: size=auto has no effect\n" +
+			"Warning: label \"ram=16\" has no effect\n"},
 		{Group: "Spotlane runner", Detail: "" +
 			"Cloud:         aws us-east-1 (zone us-east-1b)\n" +
 			"Instance:      m7g.large (spot), id i-0abc123\n" +
@@ -52,7 +56,6 @@ func TestBuildSetupInfo(t *testing.T) {
 			"Est. job cost: ~$0.0055 for an expected 10m run\n"},
 		{Group: "Spotlane job", Detail: "" +
 			"Spec:            spotlane=9876543210/size=auto/cpu=2-4/ram=8+/arch=arm64/image=ubuntu24-full-arm64/spot=preferred\n" +
-			"Sizing:          size=auto picked m7g.large\n" +
 			"Why this runner: lowest expected cost of 14 matching offers (spot, interruption risk 0.4%)\n" +
 			"Attempt:         2\n" +
 			"Queue to runner: 42s\n" +
@@ -78,13 +81,13 @@ func TestBuildSetupInfoFallsBackToControlPlane(t *testing.T) {
 	in.Instance, in.Host, in.Image = cloud.Instance{}, HostFacts{}, ImageInfo{}
 	in.Job.VCPU, in.Job.RAMGiB, in.Job.DiskGiB, in.Job.Zone, in.Job.Arch = 4, 15.5, 100, "us-east-1a", "arm64"
 	got := BuildSetupInfo(in)
-	runner := got[0].Detail
+	runner := got[1].Detail
 	for _, s := range []string{"aws us-east-1 (zone us-east-1a)", "m7g.large (on-demand)", "4 vCPU, 15.5 GiB RAM, arm64, 100 GiB disk", "$0.0331/hour on-demand"} {
 		if !strings.Contains(runner, s) {
 			t.Errorf("runner group missing %q:\n%s", s, runner)
 		}
 	}
-	if img := got[2].Detail; img != "Image:          ubuntu24-full-arm64\nSpotlane agent: 0.3.0\n" {
+	if img := got[3].Detail; img != "Image:          ubuntu24-full-arm64\nSpotlane agent: 0.3.0\n" {
 		t.Errorf("image group = %q", img)
 	}
 }
@@ -206,5 +209,22 @@ func TestSetupInfoSkippedForOtherCI(t *testing.T) {
 	a.setupInfo(context.Background(), &agentapi.Bootstrap{CI: ci.GitLab}, filepath.Join(work, "run.sh"))
 	if _, err := os.Stat(filepath.Join(work, SetupInfoFile)); !os.IsNotExist(err) {
 		t.Fatalf("setup info written for gitlab: %v", err)
+	}
+}
+
+func TestBuildSetupInfoPlatformImages(t *testing.T) {
+	for _, c := range []struct {
+		im   ImageInfo
+		want string
+	}{
+		{ImageInfo{Name: "windows25-full-x64", Windows: "Server 2025", Kernel: "10.0.26100"},
+			"Image: windows25-full-x64\nOS:    Windows Server 2025, kernel 10.0.26100\n"},
+		{ImageInfo{Name: "ubuntu24-gpu-x64", Ubuntu: "24.04", GPU: "580.196.11"},
+			"Image:      ubuntu24-gpu-x64\nOS:         Ubuntu 24.04\nGPU driver: 580.196.11\n"},
+	} {
+		got := BuildSetupInfo(SetupInput{Image: c.im})
+		if len(got) != 1 || got[0].Detail != c.want {
+			t.Errorf("setup info = %+v, want %q", got, c.want)
+		}
 	}
 }

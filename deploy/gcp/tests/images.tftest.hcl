@@ -254,6 +254,49 @@ run "builder_needs_digest" {
   expect_failures = [var.runner_image_builder]
 }
 
+run "gpu_and_windows_opt_in" {
+  command = plan
+
+  variables {
+    runner_image_build_images = ["ubuntu24-full-x64", "ubuntu24-gpu-x64", "windows25-full-x64"]
+  }
+
+  assert {
+    condition = (
+      output.runner_images["ubuntu24-gpu-x64"] == "projects/example-ci/global/images/family/spotlane-ubuntu24-gpu-x64" &&
+      output.runner_images["windows25-full-x64"] == "projects/example-ci/global/images/family/spotlane-windows25-full-x64"
+    )
+    error_message = "the GPU and Windows families must reach the server"
+  }
+
+  assert {
+    condition     = toset(one(google_compute_firewall.build_ssh[0].allow).ports) == toset(["22", "5986"])
+    error_message = "a Windows build needs WinRM over HTTPS"
+  }
+
+  assert {
+    condition     = contains(google_project_iam_custom_role.builder[0].permissions, "compute.instances.getSerialPortOutput")
+    error_message = "Packer reads the generated Windows password from the serial port"
+  }
+}
+
+run "gpu_without_windows" {
+  command = plan
+
+  variables {
+    runner_image_build_images = ["ubuntu24-gpu-x64"]
+  }
+
+  assert {
+    condition = (
+      one(google_compute_firewall.build_ssh[0].allow).ports == tolist(["22"]) &&
+      !contains(google_project_iam_custom_role.builder[0].permissions, "compute.instances.getSerialPortOutput") &&
+      contains(google_project_iam_custom_role.compute.permissions, "compute.acceleratorTypes.list")
+    )
+    error_message = "Windows permissions and ports must stay off without a Windows image"
+  }
+}
+
 run "unknown_image_rejected" {
   command = plan
 
@@ -415,7 +458,7 @@ run "shared_vpc" {
       subnetwork              = "projects/host-project/regions/europe-west3/subnetworks/ci-runners"
       direction               = "INGRESS"
       protocol                = "tcp"
-      ports                   = ["22"]
+      ports                   = tolist(["22"])
       target_service_accounts = [google_service_account.build_vm[0].email]
     }
     error_message = "image_build_firewall must describe the host rule"

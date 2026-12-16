@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/spotlane/spotlane/pkg/agent/nodeshim"
 	"github.com/spotlane/spotlane/pkg/config"
 )
 
@@ -25,6 +27,9 @@ Usage:
 `
 
 func main() {
+	if node, ok := nodeshim.Invoked(os.Args[0]); ok {
+		os.Exit(nodeshim.Main(node, os.Args, os.Environ()))
+	}
 	if len(os.Args) < 2 {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
@@ -84,6 +89,13 @@ func runValidate(args []string) error {
 	cfg, err := config.Load(f)
 	if err != nil {
 		return err
+	}
+	problems, warnings := cfg.Lint()
+	for _, w := range warnings {
+		fmt.Fprintln(os.Stderr, "warning:", w)
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("config: %s", strings.Join(problems, "; "))
 	}
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "runners": len(cfg.Runners)})
 }
