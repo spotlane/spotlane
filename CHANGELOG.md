@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/spotlane/spotlane/compare/v0.3.2...v0.4.0) (2026-12-16)
+
+
+### Features
+
+* add cache, sticky disks, GPU, Windows, private networking and warm pools ([#29](https://github.com/spotlane/spotlane/issues/29)) ([20a94fb](https://github.com/spotlane/spotlane/commit/20a94fb885d4957ebc5c8a31993b626589413394))
+
 ## [0.3.2](https://github.com/spotlane/spotlane/compare/v0.3.1...v0.3.2) (2026-12-11)
 
 
