@@ -14,6 +14,11 @@ const (
 	PathTelemetry = "/agent/v1/telemetry"
 
 	HeaderIdentity = "X-Spotlane-Instance-Identity"
+	HeaderFeatures = "X-Spotlane-Agent-Features"
+
+	FeatureCache  = "cache"
+	FeatureSticky = "sticky"
+	FeatureTmpfs  = "tmpfs"
 
 	MaxTelemetryBatch = 120
 )
@@ -28,6 +33,22 @@ type Bootstrap struct {
 	TimeoutSeconds int64             `json:"timeoutSeconds"`
 	Expires        time.Time         `json:"expires"`
 	Info           *JobInfo          `json:"info,omitempty"`
+	Tmpfs          bool              `json:"tmpfs,omitempty"`
+	Sticky         *StickyDisk       `json:"sticky,omitempty"`
+	Cache          *Cache            `json:"cache,omitempty"`
+}
+
+type StickyDisk struct {
+	Name     string `json:"name"`
+	SizeGiB  int    `json:"sizeGiB"`
+	Device   string `json:"device"`
+	Restored bool   `json:"restored,omitempty"`
+	Save     bool   `json:"save,omitempty"`
+}
+
+type Cache struct {
+	URL   string `json:"url"`
+	Token string `json:"token,omitempty"`
 }
 
 type JobInfo struct {
@@ -46,6 +67,7 @@ type JobInfo struct {
 	Image        string    `json:"image,omitempty"`
 	DiskGiB      int       `json:"diskGiB,omitempty"`
 	Reasons      []string  `json:"reasons,omitempty"`
+	Warnings     []string  `json:"warnings,omitempty"`
 	JobURL       string    `json:"jobUrl,omitempty"`
 	Attempt      int       `json:"attempt,omitempty"`
 	QueuedAt     time.Time `json:"queuedAt,omitzero"`
@@ -95,7 +117,10 @@ type Event struct {
 	At       time.Time `json:"at"`
 	ExitCode *int      `json:"exitCode,omitempty"`
 	Reason   string    `json:"reason,omitempty"`
-	Seq      int64     `json:"seq"`
+
+	StickyClean bool `json:"stickyClean,omitempty"`
+
+	Seq int64 `json:"seq"`
 }
 
 func (e *Event) Validate() error {

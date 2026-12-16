@@ -16,6 +16,9 @@ func TestBuildManifest(t *testing.T) {
 	if m.HookAttributes.URL != "https://spotlane.acme.dev/webhooks/github" || !m.HookAttributes.Active {
 		t.Errorf("hook: %+v", m.HookAttributes)
 	}
+	if m.DefaultPermissions["actions"] != "write" {
+		t.Errorf("reruns need actions: write, got %v", m.DefaultPermissions)
+	}
 	if m.DefaultPermissions["organization_self_hosted_runners"] != "write" || m.DefaultPermissions["metadata"] != "read" {
 		t.Errorf("perms: %v", m.DefaultPermissions)
 	}

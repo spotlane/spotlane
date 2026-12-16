@@ -21,7 +21,7 @@ func (OSShutdowner) Shutdown(ctx context.Context) error {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.CommandContext(ctx, "shutdown", "/s", "/t", "0")
+		cmd = exec.CommandContext(ctx, "shutdown", "/s", "/f", "/t", "0")
 	case "linux":
 		cmd = exec.CommandContext(ctx, "systemctl", "poweroff")
 		if _, err := exec.LookPath("systemctl"); err != nil {

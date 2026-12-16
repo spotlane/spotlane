@@ -20,10 +20,14 @@ import (
 	"github.com/spotlane/spotlane/pkg/ci"
 )
 
-const (
-	SetupInfoFile        = ".setup_info"
-	DefaultImageInfoPath = "/etc/spotlane/image.json"
-)
+const SetupInfoFile = ".setup_info"
+
+func DefaultImageInfoPath() string {
+	if runtime.GOOS == "windows" {
+		return `C:\spotlane\image.json`
+	}
+	return "/etc/spotlane/image.json"
+}
 
 type SetupGroup struct {
 	Group  string `json:"group"`
@@ -42,6 +46,8 @@ type ImageInfo struct {
 	Version string `json:"version"`
 	Built   string `json:"built"`
 	Ubuntu  string `json:"ubuntu"`
+	Windows string `json:"windows,omitempty"`
+	GPU     string `json:"gpuDriver,omitempty"`
 	Kernel  string `json:"kernel"`
 }
 
@@ -85,7 +91,10 @@ func ReadImageInfo(path string) (ImageInfo, error) {
 func BuildSetupInfo(in SetupInput) []SetupGroup {
 	j := in.Job
 	inst := in.Instance
-	var runner, job, image detail
+	var warnings, runner, job, image detail
+	for _, w := range j.Warnings {
+		warnings.add("Warning", w)
+	}
 
 	cloudName := first(inst.Cloud, j.Cloud)
 	region := first(inst.Region, j.Region)
@@ -154,9 +163,6 @@ func BuildSetupInfo(in SetupInput) []SetupGroup {
 	}
 
 	job.add("Spec", j.Spec)
-	if j.AutoSize && itype != "" {
-		job.add("Sizing", "size=auto picked "+itype)
-	}
 	for i, r := range j.Reasons {
 		k := ""
 		if i == 0 {
@@ -182,10 +188,14 @@ func BuildSetupInfo(in SetupInput) []SetupGroup {
 	if in.Image.Ubuntu != "" {
 		osParts = append(osParts, "Ubuntu "+in.Image.Ubuntu)
 	}
+	if in.Image.Windows != "" {
+		osParts = append(osParts, "Windows "+in.Image.Windows)
+	}
 	if in.Image.Kernel != "" {
 		osParts = append(osParts, "kernel "+in.Image.Kernel)
 	}
 	image.add("OS", strings.Join(osParts, ", "))
+	image.add("GPU driver", in.Image.GPU)
 	if in.AgentVersion != "" {
 		image.add("Spotlane agent", in.AgentVersion)
 	}
@@ -194,7 +204,7 @@ func BuildSetupInfo(in SetupInput) []SetupGroup {
 	for _, g := range []struct {
 		name string
 		d    detail
-	}{{"Spotlane runner", runner}, {"Spotlane job", job}, {"Spotlane image", image}} {
+	}{{"Spotlane warnings", warnings}, {"Spotlane runner", runner}, {"Spotlane job", job}, {"Spotlane image", image}} {
 		if s := g.d.String(); s != "" {
 			out = append(out, SetupGroup{Group: g.name, Detail: s})
 		}

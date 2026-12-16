@@ -2,7 +2,7 @@ source "amazon-ebs" "ubuntu" {
   region          = var.aws_region
   ami_name        = local.artifact_name
   ami_description = "Spotlane runner image ${local.image_name} ${local.version} (Ubuntu ${var.ubuntu_release})"
-  instance_type   = lookup(var.aws_instance_type, var.arch, "")
+  instance_type   = local.aws_build_instance_type
   subnet_id       = var.aws_subnet_id != "" ? var.aws_subnet_id : null
 
   source_ami_filter {
@@ -18,7 +18,7 @@ source "amazon-ebs" "ubuntu" {
 
   launch_block_device_mappings {
     device_name           = "/dev/sda1"
-    volume_size           = var.aws_volume_size
+    volume_size           = local.aws_root_size
     volume_type           = "gp3"
     delete_on_termination = true
   }
@@ -49,11 +49,14 @@ source "googlecompute" "ubuntu" {
   project_id              = var.gcp_project_id
   zone                    = var.gcp_zone
   subnetwork              = var.gcp_subnetwork != "" ? var.gcp_subnetwork : null
-  machine_type            = local.gcp_machine_type
+  machine_type            = local.gpu ? var.gcp_gpu_machine_type : local.gcp_machine_type
   source_image_family     = local.gcp_source_family
   source_image_project_id = ["ubuntu-os-cloud"]
-  disk_size               = var.gcp_disk_size
-  disk_type               = local.gcp_disk_type
+  accelerator_type        = local.gpu ? "projects/${var.gcp_project_id}/zones/${var.gcp_zone}/acceleratorTypes/${var.gcp_gpu_accelerator}" : null
+  accelerator_count       = local.gpu ? 1 : null
+  on_host_maintenance     = local.gpu ? "TERMINATE" : null
+  disk_size               = local.gcp_boot_size
+  disk_type               = local.gpu ? "pd-balanced" : local.gcp_disk_type
 
   image_name              = local.artifact_name
   image_family            = "spotlane-${local.image_name}"
@@ -68,7 +71,7 @@ source "googlecompute" "ubuntu" {
   use_iap                     = var.gcp_use_iap
   use_os_login                = var.gcp_use_os_login
   service_account_email       = var.gcp_service_account_email != "" ? var.gcp_service_account_email : null
-  enable_secure_boot          = var.gcp_shielded_vm
+  enable_secure_boot          = var.gcp_shielded_vm && !local.gpu
   enable_vtpm                 = var.gcp_shielded_vm
   enable_integrity_monitoring = var.gcp_shielded_vm
 
@@ -91,7 +94,7 @@ source "azure-arm" "ubuntu" {
   image_sku                 = local.azure_sku
   location                  = var.azure_build_resource_group == "" ? var.azure_location : null
   build_resource_group_name = var.azure_build_resource_group != "" ? var.azure_build_resource_group : null
-  vm_size                   = lookup(var.azure_vm_size, var.arch, "")
+  vm_size                   = local.azure_build_vm_size
 
   shared_image_gallery_destination {
     subscription         = var.azure_subscription_id

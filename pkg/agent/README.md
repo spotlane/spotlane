@@ -13,7 +13,7 @@ override them.
 | Variable | Required | Meaning |
 |---|---|---|
 | `SPOTLANE_URL` | yes | Control plane base URL. Must be `https` (plain `http` only for loopback). Also used as the GCP identity token audience. |
-| `SPOTLANE_TOKEN` | one of | One-job bearer token, bound to job + attempt. |
+| `SPOTLANE_TOKEN` | one of | One-job bearer token, bound to job + attempt, or a pool token (`pool_…`, see [Standby](#standby)). |
 | `SPOTLANE_TOKEN_FILE` | one of | File containing the token, used when `SPOTLANE_TOKEN` is empty. |
 | `SPOTLANE_CLOUD` | no | `auto` (default), `aws`, `gcp`, `azure`, or `none` (no identity, no interruption watcher). |
 | `SPOTLANE_WORK_DIR` | no | Absolute runner work directory. Default `/var/lib/spotlane/work`, `C:\spotlane\work` on Windows. |
@@ -58,7 +58,7 @@ start, 2 for invalid configuration).
    `timeout`, `terminated` (agent got SIGTERM or interrupt), `exec: …` (could not start, exit code
    `agentapi.ExitNotStarted`).
 9. On `timeout` the runner group gets SIGTERM, then SIGKILL after 10 s, and the agent calls the
-   `Shutdowner` (`systemctl poweroff`, fallback `shutdown -h now`; `shutdown /s /t 0` on Windows).
+   `Shutdowner` (`systemctl poweroff`, fallback `shutdown -h now`; `shutdown /s /f /t 0` on Windows).
 
 Telemetry: one `Sample` every 5 s (gopsutil: total CPU % clamped to 0–100, used/total memory, used bytes of the
 work dir filesystem, cumulative network rx/tx bytes since boot across all interfaces). Buffered
@@ -71,6 +71,47 @@ the upper half of the current ceiling). Other 4xx are not retried. Every event c
 assigned once, so a retried event is idempotent on the server. Bootstrap retries for up to
 5 minutes, `started` 2 minutes, `finished` and `interrupted` 90 / 60 s, heartbeats 3 attempts,
 telemetry 3 attempts (2 on exit).
+
+## Sticky disk
+
+When `Bootstrap.sticky` is set, the agent mounts the second disk before the runner starts (Linux, as
+root). Any failure is undone, reported in `JobInfo.Warnings` and the job runs on the normal disk.
+
+1. **Find**: GCP uses `/dev/disk/by-id/google-spotlane-sticky`
+   (https://docs.cloud.google.com/compute/docs/disks/disk-symlinks). `lun:N` uses the Azure udev links
+   (https://learn.microsoft.com/en-us/azure/virtual-machines/linux/azure-to-guest-disk-mapping).
+   `/dev/sdX` is tried as is and as `/dev/xvdX`. NVMe names are not stable
+   (https://docs.aws.amazon.com/ebs/latest/userguide/nvme-ebs-volumes.html), so without a link the
+   agent takes the only unmounted, unpartitioned disk of exactly the requested size (on AWS only with
+   the EBS model name) and gives up when there is not exactly one.
+2. **Format**: only when `blkid -p` finds no signature. A filesystem without the label
+   `spotlane-sticky` is never touched. A restored disk that does not mount, is 90% full, or on which
+   Docker does not start is formatted again, with a warning.
+3. **Mount** at `/var/lib/spotlane/sticky` and grow the filesystem. `SPOTLANE_STICKY_DIR` points to its
+   `cache` directory, owned by the runner user.
+4. **Docker**: `docker` and `containerd` on the disk are bind-mounted over `/var/lib/docker` and
+   `/var/lib/containerd`, then Docker is started. Both are needed because Engine 29 keeps images in
+   containerd's directory (https://docs.docker.com/engine/storage/containerd/). On a new disk, data
+   baked into the runner image is copied first, if it fits in half the disk and copies in 90 s.
+   A restored disk hides images baked into a newer runner image; change the disk name to pick them up.
+
+After the runner exits, and only if the disk is to be saved, the agent removes containers, networks
+and volumes (except `buildx_buildkit_*` builder state), stops Docker, trims and unmounts within 90 s.
+`finished.stickyClean` is true only if all of that worked, the job was not cut short and no
+interruption notice arrived. Images and build cache are kept; run `docker image prune` or
+`docker builder prune` in the job to keep the disk small.
+
+## Standby
+
+With a pool token the agent first waits for a job: it polls `POST /agent/v1/standby` and continues
+with step 2 once it receives a one-job token. When the control plane asks for `prepare` (stopped
+standbys), the agent writes the pool token to `/var/lib/spotlane/standby/token` (mode 0600) and enables
+`/etc/systemd/system/spotlane-standby.service`, which starts it on the next boot. This is needed on
+AWS and Azure, where user data runs only once. On GCP the startup script runs on every boot, so
+nothing is written. Both files are removed before the job starts. Only Linux with systemd is
+supported.
+
+If the control plane cannot be reached for 15 minutes, or orders `exit`, the machine is shut down.
 
 ## Set up job details
 
@@ -86,8 +127,8 @@ before `run.sh` starts.
 The agent writes the file just before it starts the runner, only for `ci: github` and only when
 the command's directory (or its parent) holds `bin/Runner.Listener`. It combines:
 
-- `Bootstrap.info` from the control plane: resolved spec, auto-size, price, expected run time,
-  placement reasons, attempt, queue time, UI link;
+- `Bootstrap.info` from the control plane: resolved spec, price, expected run time,
+  placement reasons, warnings about settings that have no or partial effect, attempt, queue time, UI link;
 - the cloud's metadata service (`cloud.Describer`): region, zone, instance type, instance ID and
   spot or on-demand (AWS identity document and `instance-life-cycle`; GCP `zone`, `machine-type`
   and `scheduling/provisioning-model`; Azure `compute`);
@@ -109,11 +150,11 @@ Spotlane runner
   Price:         $0.0331/hour spot
   Est. job cost: ~$0.0055 for an expected 10m run
 Spotlane job
-  Spec:            spotlane=9876543210/size=auto/cpu=2-4/ram=8+/arch=arm64/image=ubuntu24-full-arm64/spot=preferred
-  Sizing:          size=auto picked m7g.large
+  Spec:            spotlane=9876543210/cpu=2-4/ram=8+/arch=arm64/image=ubuntu24-full-arm64/spot=preferred
   Why this runner: lowest expected cost of 14 matching offers (spot, interruption risk 0.4%)
   Attempt:         2
   Queue to runner: 42s
+  Warning:         region us-west-9 is not managed on aws and is skipped
   Details:         https://spotlane.example.com/jobs/acme/github/123
 Spotlane image
   Image:          ubuntu24-full-arm64
@@ -121,6 +162,115 @@ Spotlane image
   OS:             Ubuntu 24.04, kernel 6.8.0-1019-aws
   Spotlane agent: 0.3.0
 ```
+
+## tmpfs (`extras=tmpfs`)
+
+With `Bootstrap.tmpfs` the agent, before it creates the work dir or downloads the runner:
+
+1. Mounts one tmpfs at `/mnt/spotlane-tmpfs`, sized at half of the RAM. That is the kernel's default;
+   its documentation warns that a larger one can deadlock the machine
+   ([tmpfs](https://docs.kernel.org/filesystems/tmpfs.html)). Pages are used only when written, but
+   what a job stores there counts as used memory, so size `ram=` for the job plus its files.
+2. Copies the work dir's content there and bind-mounts it over the work dir, and bind-mounts an empty
+   directory with mode 1777 over `/tmp`.
+3. Stops `docker.socket`, `docker.service` and `containerd.service` (those that are active), copies
+   `/var/lib/docker` and `/var/lib/containerd` with `cp -a`, so images baked into the disk image stay
+   available, bind-mounts the copies and starts the same units again. With socket activation it also
+   starts `docker.service`, so a daemon that cannot run on tmpfs is noticed now and not by the job.
+
+The copy is refused when the content is more than a quarter of the tmpfs; that directory then stays
+on disk. Any failure is undone as far as it got (unmount, restart the units), logged, and added to the
+warnings in "Set up job"; the job continues on disk. Nothing is mounted when half the RAM is less than
+2 GiB, when the agent is not root, outside Linux, or when the job has a sticky disk.
+
+Docker documents only `xfs` with `ftype=1` as a checked backing file system for
+[overlay2](https://docs.docker.com/engine/storage/drivers/overlayfs-driver/) and does not mention
+tmpfs. The start in step 3 is the safeguard; a daemon that starts but fails later is not detected.
+An agent older than this feature ignores the setting; the control plane then adds a warning to the job,
+because agents name their features in `X-Spotlane-Agent-Features`.
+
+## Object storage cache
+
+With the label `extras=s3-cache` (alias `extras=cache`) and a cache bucket configured on the control
+plane, `actions/cache`, the `setup-*` actions and Docker buildx `type=gha` store their entries in the
+operator's bucket (S3, Cloud Storage or Azure Blob) in the runner's own cloud. Workflows do not
+change. The control plane only handles metadata; the bytes go between the VM and the bucket through
+presigned URLs scoped to one object and valid for at most 45 minutes. The VM gets no cloud role.
+
+### Redirect
+
+The runner sets `ACTIONS_RESULTS_URL` from the job message for each action step
+([NodeScriptActionHandler.cs]), after hooks and `$GITHUB_ENV` have been applied, so no supported
+setting can change it. The agent therefore changes how the bundled node starts:
+
+1. `ghcache` listens on the VM's primary IPv4 address, random port.
+2. `nodeshim` renames `externals/node*/bin/node` to `node-real` and puts a copy of the static agent
+   binary in its place. The shim asks the local server whether it accepts the step's upstream
+   (750 ms limit). If it does, it replaces `ACTIONS_RESULTS_URL` and nothing else. In every case it
+   then `execve`s the real node with the same arguments, so PID, signals and exit code are node's own.
+3. Job containers mount the same `externals` directory at `/__e` ([ContainerOperationProvider.cs]),
+   so actions in `container:` jobs take the same path. BuildKit receives the URL from buildx and
+   reaches the VM's address over the Docker bridge.
+
+The server answers three calls of `github.actions.results.api.v1.CacheService` in their JSON form and
+emulates the part of the Azure Blob protocol the clients use. Everything else on that host (artifacts,
+job summaries, unknown methods, protobuf bodies, other tokens) is proxied unchanged, with its
+`Authorization` header, to the original URL, which must be
+`https://<name>.actions.githubusercontent.com`.
+
+### Listener protection
+
+A request needs the exact `Host`, a source address that belongs to the VM or one of its bridges, and
+for cache calls a runtime token whose hash the shim registered. Registration needs a random secret
+from `externals/spotlane-redirect.json`. That file is readable by the job, because the shim runs as
+the job: the secret keeps out other machines, not the job's own code. The job cannot gain from it:
+the control plane derives every scope from GitHub's API, never from the VM.
+
+### Fallback
+
+| Failure | Result |
+|---|---|
+| No bucket for the cloud, GitLab or Buildkite, Windows or macOS, GitHub Enterprise Server | no redirect, a line in "Set up job" |
+| Listener or shim cannot be set up | no redirect, a line in "Set up job" |
+| Local server does not answer the probe | that step uses GitHub's cache |
+| Control plane error, write not allowed, entry too large, key not storable | the call goes to GitHub's cache |
+| Miss in the bucket | GitHub's cache is asked too |
+| Upload or commit to the bucket fails | the spooled entry is uploaded to GitHub's cache |
+| Three control plane failures in a row | GitHub's cache for one minute |
+
+Once a download has started, a bucket failure that outlasts the retries surfaces as a broken
+download. `actions/cache` turns that into a warning and a miss.
+
+### Limits
+
+- Uploads are spooled on the disk that holds the work directory, so a save needs free space for one
+  compressed copy.
+- `run:` steps get no cache variables from the runner at all. Tools started there (for example
+  `docker buildx` through an action that exports the variables) are redirected only when the exporting
+  step was. Docker container actions get the original URL and use GitHub's cache.
+- `http_proxy` or `all_proxy` in the step's environment turns the redirect off for that step.
+- Clients that send protobuf instead of JSON use GitHub's cache. This is expected for `sccache` but
+  was not tested.
+- The old v1 cache service (GitHub Enterprise Server) is not redirected.
+- A runner self-update would replace the shim. JIT runners serve one job and the next VM starts clean.
+- This depends on runner internals that GitHub does not document. If they change, the shim no longer
+  finds its files and the job uses GitHub's cache.
+- An agent that predates this feature ignores `Bootstrap.cache`: GitHub's cache is used, and the job gets a warning.
+
+### Sources
+
+- Step environment: [NodeScriptActionHandler.cs], [ContainerActionHandler.cs]
+- Container mounts: [ContainerOperationProvider.cs]
+- Client protocol: https://github.com/actions/toolkit/tree/main/packages/cache/src
+- Buildx and BuildKit: https://github.com/moby/buildkit/blob/master/cache/remotecache/gha/gha.go,
+  https://github.com/tonistiigi/go-actions-cache
+- Azure client addressing (IP hosts use `/<account>/<container>/<blob>`):
+  https://github.com/Azure/azure-sdk-for-js/blob/main/sdk/storage/storage-blob/src/Clients.ts
+- Put Block List: https://learn.microsoft.com/rest/api/storageservices/put-block-list
+
+[NodeScriptActionHandler.cs]: https://github.com/actions/runner/blob/main/src/Runner.Worker/Handlers/NodeScriptActionHandler.cs
+[ContainerActionHandler.cs]: https://github.com/actions/runner/blob/main/src/Runner.Worker/Handlers/ContainerActionHandler.cs
+[ContainerOperationProvider.cs]: https://github.com/actions/runner/blob/main/src/Runner.Worker/ContainerOperationProvider.cs
 
 ## Runner user
 
@@ -159,6 +309,18 @@ Docs:
 - https://pkg.go.dev/syscall#Credential
 - https://pkg.go.dev/os/user
 - https://pkg.go.dev/os#Root.Lchown
+
+## Windows
+
+- The CI command runs as the agent's own account, which is SYSTEM when the image starts the agent.
+  The VM runs one job and has no cloud role, GitHub-hosted Windows runners also run as an
+  administrator, and Docker on Windows needs one. Setting `SPOTLANE_RUN_AS` to another user fails
+  the job with `ErrRunAs`.
+- The command runs in a job object with `KILL_ON_JOB_CLOSE`, so a timeout, a cancel or the end of
+  the agent kills the whole process tree.
+- GitHub: the runner archive is a zip and the command is `run.cmd`. GitLab and Buildkite use
+  `gitlab-runner.exe` and `buildkite-agent.exe` from `PATH`.
+- Image description: `C:\spotlane\image.json`.
 
 ## Instance identity header
 

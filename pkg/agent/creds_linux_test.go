@@ -10,7 +10,9 @@ import (
 
 func TestSetCredentialKeepsProcessGroup(t *testing.T) {
 	cmd := exec.Command("true")
-	setProcessGroup(cmd)
+	if _, err := newProcessGroup(cmd); err != nil {
+		t.Fatal(err)
+	}
 	if err := setCredential(cmd, &RunUser{Name: "runner", UID: 1001, GID: 1001, Groups: []uint32{1001, 988}}); err != nil {
 		t.Fatal(err)
 	}

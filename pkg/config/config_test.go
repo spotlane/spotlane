@@ -23,7 +23,7 @@ func TestImportRunsOnFixture(t *testing.T) {
 		t.Fatalf("runners=%d pools=%d", len(cfg.Runners), len(cfg.Pools))
 	}
 	w := cfg.Runners["windows-x64"]
-	if w.CPU != (IntRange{8, 16}) || w.Disk != 120 || w.Family[0] != "m7i" {
+	if w.CPU != (IntRange{8, 16}) || w.Disk.SizeGiB != 120 || w.Family[0] != "m7i" {
 		t.Errorf("windows runner: %+v", w)
 	}
 	if cfg.Runners["big-mem-arm"].Spot != labels.SpotPreferred || cfg.Runners["gpu-x64"].Spot != labels.SpotDisabled {

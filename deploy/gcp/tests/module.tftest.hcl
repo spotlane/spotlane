@@ -229,3 +229,62 @@ run "control_plane_url_with_path_rejected" {
 
   expect_failures = [var.control_plane_url]
 }
+
+run "cache_bucket" {
+  command = apply
+
+  variables {
+    cache_retention_days = 3
+  }
+
+  assert {
+    condition = yamldecode(output.server_config).cache == {
+      retentionDays = 3
+      gcp = {
+        bucket         = google_storage_bucket.cache[0].name
+        serviceAccount = google_service_account.controller.email
+      }
+    }
+    error_message = "the server must use the cache bucket"
+  }
+
+  assert {
+    condition     = google_storage_bucket.cache[0].name != google_storage_bucket.blobs.name && google_storage_bucket.cache[0].public_access_prevention == "enforced" && google_storage_bucket.cache[0].uniform_bucket_level_access
+    error_message = "the cache bucket must be separate and private"
+  }
+
+  assert {
+    condition = {
+      for r in google_storage_bucket.cache[0].lifecycle_rule : one(r.condition).matches_prefix[0] => one(r.condition).age
+    } == { "cache/" = 3, "cache-parts/" = 1 }
+    error_message = "entries and abandoned upload parts must expire"
+  }
+
+  assert {
+    condition     = google_storage_bucket_iam_member.controller_cache_objects[0].role == "roles/storage.objectUser" && google_storage_bucket_iam_member.controller_cache_objects[0].bucket == google_storage_bucket.cache[0].name
+    error_message = "the controller needs object access on the cache bucket only"
+  }
+}
+
+run "cache_off" {
+  command = apply
+
+  variables {
+    object_storage_cache = false
+  }
+
+  assert {
+    condition     = length(google_storage_bucket.cache) == 0 && length(google_storage_bucket_iam_member.controller_cache_objects) == 0 && !can(yamldecode(output.server_config).cache) && output.cache_bucket == null
+    error_message = "object_storage_cache = false must create and configure nothing"
+  }
+}
+
+run "cache_retention_rejected" {
+  command = plan
+
+  variables {
+    cache_retention_days = 0
+  }
+
+  expect_failures = [var.cache_retention_days]
+}

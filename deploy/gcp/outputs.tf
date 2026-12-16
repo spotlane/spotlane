@@ -73,6 +73,11 @@ output "bucket" {
   value       = google_storage_bucket.blobs.name
 }
 
+output "cache_bucket" {
+  description = "Cloud Storage bucket for cache entries of jobs labelled extras=s3-cache, null when off."
+  value       = one(google_storage_bucket.cache[*].name)
+}
+
 output "firestore_database" {
   description = "Firestore database ID."
   value       = google_firestore_database.this.name
@@ -146,13 +151,13 @@ output "image_build_command" {
 }
 
 output "image_build_firewall" {
-  description = "Ingress rule the Shared VPC host project admin adds for image builds when runner_subnetworks is set: tcp:22 from the primary IPv4 range of subnetwork to the build VM service account, in the subnetwork's network. Null otherwise; on the module's own network the module creates it."
+  description = "Ingress rule the Shared VPC host project admin adds for image builds when runner_subnetworks is set: tcp:22 (and tcp:5986 when a Windows image is built) from the primary IPv4 range of subnetwork to the build VM service account, in the subnetwork's network. Null otherwise; on the module's own network the module creates it."
   value = local.image_build && local.shared_vpc ? {
     project                 = local.build_host
     subnetwork              = local.build_subnetwork
     direction               = "INGRESS"
     protocol                = "tcp"
-    ports                   = ["22"]
+    ports                   = local.build_access_ports
     target_service_accounts = [google_service_account.build_vm[0].email]
   } : null
 }

@@ -25,7 +25,7 @@ func TestParse(t *testing.T) {
 		},
 		{
 			label: "spotlane=7/runner=big/volume=200gb:gp3:500mbs:4000iops/private=true/extras=s3-cache+tmpfs",
-			want: JobSpec{RunID: "7", Spot: SpotPreferred, Runner: "big", DiskGiB: 200, Private: true,
+			want: JobSpec{RunID: "7", Spot: SpotPreferred, Runner: "big", DiskGiB: 200, DiskType: "gp3", DiskThroughputMBs: 500, DiskIOPS: 4000, Private: true,
 				Extras: []string{"s3-cache", "tmpfs"}},
 		},
 	}

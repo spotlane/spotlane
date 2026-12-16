@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"sort"
-	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -20,12 +19,15 @@ type runsOnFile struct {
 	Extra   map[string]yaml.Node    `yaml:",inline"`
 }
 
+type rest map[string]yaml.Node
+
 type runsOnImage struct {
 	Platform string `yaml:"platform"`
 	Arch     string `yaml:"arch"`
 	Owner    string `yaml:"owner"`
 	Name     string `yaml:"name"`
 	AMI      string `yaml:"ami"`
+	Extra    rest   `yaml:",inline"`
 }
 
 type runsOnRunner struct {
@@ -38,11 +40,9 @@ type runsOnRunner struct {
 	Disk    string     `yaml:"disk"`
 	Extras  stringList `yaml:"extras"`
 	Private bool       `yaml:"private"`
-}
-
-type runsOnPool struct {
-	Runner   string         `yaml:"runner"`
-	Schedule []PoolSchedule `yaml:"schedule"`
+	Sticky  string     `yaml:"sticky"`
+	Retry   string     `yaml:"retry"`
+	Extra   rest       `yaml:",inline"`
 }
 
 type stringList []string
@@ -83,15 +83,12 @@ func ImportRunsOn(rd io.Reader) (*Config, []string, error) {
 		if hint := archHint(im.Name); hint != "" && arch != "" && hint != arch {
 			warnf("image %q: arch is %q but AMI name %q suggests %q", name, arch, im.Name, hint)
 		}
-		ref := im.AMI
-		if ref == "" {
-			ref = im.Owner + "/" + im.Name
-		}
-		out.Images[name] = Image{Arch: arch, OS: im.Platform, Refs: map[string]string{"aws": ref}}
+		im.Extra.warn(warnf, "image", name)
+		out.Images[name] = Image{Arch: arch, OS: im.Platform, Refs: im.refs(name, warnf)}
 	}
 
 	for name, r := range src.Runners {
-		cr := Runner{Image: r.Image, Family: r.Family, Extras: r.Extras, Private: r.Private, Clouds: []string{"aws"}}
+		cr := Runner{Image: r.Image, Family: r.Family, Private: r.Private, Clouds: []string{"aws"}}
 		var err error
 		if cr.CPU, err = nodeRange(r.CPU); err != nil {
 			warnf("runner %q cpu: %v", name, err)
@@ -100,23 +97,11 @@ func ImportRunsOn(rd io.Reader) (*Config, []string, error) {
 			warnf("runner %q ram: %v", name, err)
 		}
 		if !r.Spot.IsZero() {
-			mode, err := labels.ParseSpot(r.Spot.Value)
-			if err != nil {
-				warnf("runner %q spot: %v", name, err)
-			}
-			cr.Spot = mode
+			cr.Spot = runsOnSpot(name, r.Spot.Value, warnf)
 		}
-		vol := r.Volume
-		if vol == "" {
-			vol = r.Disk
-		}
-		if vol != "" {
-			size, _, _ := strings.Cut(vol, ":")
-			cr.Disk, err = strconv.Atoi(strings.TrimSuffix(strings.ToLower(size), "gb"))
-			if err != nil {
-				warnf("runner %q volume %q: %v", name, vol, err)
-			}
-		}
+		cr.Disk = runsOnDisk(name, r, warnf)
+		cr.Extras = runsOnExtras(name, r.Extras, warnf)
+		r.translate(name, &cr, warnf)
 		if cr.Image != "" {
 			if _, ok := out.Images[cr.Image]; !ok && !isBuiltinImage(cr.Image) {
 				warnf("runner %q: image %q is a RunsOn built-in without a Spotlane equivalent; set an image before use", name, cr.Image)
@@ -124,13 +109,18 @@ func ImportRunsOn(rd io.Reader) (*Config, []string, error) {
 			}
 		}
 		if cr.CPU.IsZero() && len(cr.Family) == 0 {
-			warnf("runner %q has no cpu or family; consider autoSize", name)
+			warnf("runner %q has no cpu or family; any size matches, so set cpu and ram", name)
 		}
 		out.Runners[name] = cr
 	}
 
 	for name, p := range src.Pools {
-		out.Pools[name] = Pool{Runner: p.Runner, Schedule: p.Schedule}
+		pool := importPool(out, name, p, warnf)
+		if err := out.validatePool(name, pool); err != nil {
+			warnf("pool %q dropped: it %v", name, err)
+			continue
+		}
+		out.Pools[name] = pool
 	}
 
 	keys := make([]string, 0, len(src.Extra))
@@ -141,6 +131,8 @@ func ImportRunsOn(rd io.Reader) (*Config, []string, error) {
 	for _, k := range keys {
 		warnf("top-level key %q not translated", k)
 	}
+	problems, notes := out.Lint()
+	warns = append(append(warns, problems...), notes...)
 	sort.Strings(warns)
 	return out, warns, out.Validate()
 }

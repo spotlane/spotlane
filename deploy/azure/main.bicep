@@ -95,7 +95,7 @@ param buildkiteWebhookSecret string = ''
 param buildkiteAgentToken string = ''
 
 @secure()
-@description('Optional Buildkite REST API token with read_build_logs, used only to read job logs for failure triage. Empty keeps the stored value.')
+@description('Optional Buildkite REST API token: read_build_logs to read job logs for failure triage, read_builds and write_builds to rerun jobs whose machine was lost. Empty keeps the stored value.')
 param buildkiteApiToken string = ''
 
 @allowed([
@@ -164,8 +164,10 @@ param runnerImageKeep int = 3
 @allowed([
   'ubuntu24-full-x64'
   'ubuntu24-full-arm64'
+  'ubuntu24-gpu-x64'
+  'windows25-full-x64'
 ])
-@description('Runner images to build.')
+@description('Runner images to build. ubuntu24-gpu-x64 (needs NCASv3_T4 quota) and windows25-full-x64 cost more to build and are opt-in.')
 param runnerImageBuildImages array = [
   'ubuntu24-full-x64'
   'ubuntu24-full-arm64'
@@ -211,6 +213,14 @@ param enableTickJob bool = true
 @description('Send container logs to a Log Analytics workspace.')
 param enableLogs bool = true
 
+@description('Create the blob container used by GitHub Actions jobs with the label extras=s3-cache. It costs nothing until a job uses it. Ignored without githubAppId.')
+param objectStorageCache bool = true
+
+@description('Days before a cache entry expires, counted from when it was saved.')
+@minValue(1)
+@maxValue(365)
+param cacheRetentionDays int = 10
+
 var suffix = take(uniqueString(subscription().id, controlPlaneResourceGroupName), 8)
 
 var galleryName = '${replace(prefix, '-', '_')}_images'
@@ -221,6 +231,13 @@ var galleryImageIds = toObject(
   img => img,
   img =>
     '${subscription().id}/resourceGroups/${runnerImageResourceGroupName}/providers/Microsoft.Compute/galleries/${galleryName}/images/${img}'
+)
+var optInImages = toObject(
+  filter(builtImages, img => img == 'ubuntu24-gpu-x64' || img == 'windows25-full-x64'),
+  img => img,
+  img => {
+    azure: galleryImageIds[img]
+  }
 )
 var runnerImageX64Ref = empty(runnerImageX64) ? (galleryImageIds[?'ubuntu24-full-x64'] ?? '') : runnerImageX64
 var runnerImageArm64Ref = empty(runnerImageArm64) ? (galleryImageIds[?'ubuntu24-full-arm64'] ?? '') : runnerImageArm64
@@ -334,12 +351,15 @@ module controlPlane 'modules/controlplane.bicep' = {
     runnerSshPublicKey: runnerSshPublicKey
     runnerImageX64: runnerImageRefs.x64
     runnerImageArm64: runnerImageRefs.arm64
+    runnerExtraImages: optInImages
     runnerOsDiskType: runnerOsDiskType
     azureCaPem: azureCaPem
     maxReplicas: maxReplicas
     queueLengthPerReplica: queueLengthPerReplica
     enableTickJob: enableTickJob
     enableLogs: enableLogs
+    objectStorageCache: objectStorageCache
+    cacheRetentionDays: cacheRetentionDays
   }
 }
 

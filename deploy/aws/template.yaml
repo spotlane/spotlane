@@ -8,7 +8,7 @@ Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
       - Label: { default: Control plane }
-        Parameters: [ServerSourceImage, ServerImageUri, LambdaMemoryMB, QueueBatchSize, QueueMaxConcurrency, LogRetentionDays, TelemetryRetentionDays]
+        Parameters: [ServerSourceImage, ServerImageUri, LambdaMemoryMB, QueueBatchSize, QueueMaxConcurrency, LogRetentionDays, TelemetryRetentionDays, ObjectStorageCache, CacheRetentionDays]
       - Label: { default: CI provider }
         Parameters: [CIProvider, GitHubAppId, GitLabBaseUrl]
       - Label: { default: "Sign-in (OIDC, optional)" }
@@ -16,13 +16,15 @@ Metadata:
       - Label: { default: Runner VMs }
         Parameters: [RunnerImageArm64, RunnerImageX64, RunnerImageParameterPrefix, PricingRegion, CreateSpotServiceLinkedRole]
       - Label: { default: Runner images }
-        Parameters: [RunnerImageBuild, RunnerImageBuilderSourceImage, RunnerImageBuildSchedule, RunnerImageKeep, RunnerImageBuildSubnetId]
+        Parameters: [RunnerImageBuild, RunnerImageBuilderSourceImage, RunnerImageBuildSchedule, RunnerImageKeep, RunnerImageBuildSubnetId, RunnerImageBuildGpu, RunnerImageBuildWindows]
       - Label: { default: Runner network }
-        Parameters: [ExistingSubnetMap, ExistingSecurityGroupIds, VpcCidr, AvailabilityZoneCount]
+        Parameters: [ExistingSubnetMap, ExistingPrivateSubnetMap, ExistingSecurityGroupIds, VpcCidr, AvailabilityZoneCount, CreatePrivateSubnets]
     ParameterLabels:
       ServerSourceImage: { default: "Server image to copy into this stack's ECR repository (by digest)" }
       ServerImageUri: { default: "Override: server image already in private ECR, this Region; empty copies ServerSourceImage" }
       ExistingSubnetMap: { default: "Existing subnets (az=subnet-id,...); empty creates a VPC" }
+      ExistingPrivateSubnetMap: { default: "Existing private subnets for private=true jobs (az=subnet-id,...)" }
+      CreatePrivateSubnets: { default: "Add private subnets and a NAT gateway for private=true jobs" }
       OidcIssuer: { default: "OIDC issuer URL; empty means admin token only" }
       RunnerImageBuild: { default: "Build runner images in this account (on install, upgrade and schedule)" }
       RunnerImageBuildSubnetId: { default: "Override: subnet for the image build VM; required with ExistingSubnetMap" }
@@ -63,6 +65,17 @@ Parameters:
     Type: Number
     Default: 30
     MinValue: 1
+  ObjectStorageCache:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: true creates the S3 bucket used by GitHub Actions jobs with the label extras=s3-cache. The bucket costs nothing until a job uses it. Ignored unless CIProvider is github.
+  CacheRetentionDays:
+    Type: Number
+    Default: 10
+    MinValue: 1
+    MaxValue: 365
+    Description: Days before a cache entry expires, counted from when it was saved.
   CIProvider:
     Type: String
     Default: github
@@ -140,10 +153,20 @@ Parameters:
     MinValue: 1
     MaxValue: 20
     Description: Images the build keeps per runner image; older AMIs and their snapshots built by this stack are deleted.
+  RunnerImageBuildGpu:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: true also builds ubuntu24-gpu-x64 (NVIDIA driver and container toolkit) and adds it to the server. The build runs on a g4dn.xlarge, which needs On-Demand G and VT vCPU quota. Ignored when RunnerImageBuild is false.
+  RunnerImageBuildWindows:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: true also builds windows25-full-x64 (Windows Server 2025) and adds it to the server. The build VM is billed at the Windows rate. Ignored when RunnerImageBuild is false.
   RunnerImageBuildSubnetId:
     Type: String
     Default: ""
-    Description: Subnet for the temporary Packer build VM. It must assign a public IPv4 address on launch and route to an internet gateway (the build connects over SSH from CodeBuild). Empty uses the first created subnet; required with ExistingSubnetMap.
+    Description: Subnet for the temporary Packer build VM. It must assign a public IPv4 address on launch and route to an internet gateway (the build connects over SSH, or WinRM for Windows, from CodeBuild). Empty uses the first created subnet; required with ExistingSubnetMap.
     AllowedPattern: '^$|^subnet-[0-9a-f]+$'
   PricingRegion:
     Type: String
@@ -160,6 +183,11 @@ Parameters:
     Default: ""
     Description: Use existing subnets for runner VMs, as availability-zone=subnet-id pairs separated by commas. Empty creates a VPC with public subnets and no NAT gateway.
     AllowedPattern: '^$|^[a-z0-9-]+=subnet-[0-9a-f]+(,[a-z0-9-]+=subnet-[0-9a-f]+)*$'
+  ExistingPrivateSubnetMap:
+    Type: String
+    Default: ""
+    Description: With ExistingSubnetMap, subnets for jobs labelled private=true, as availability-zone=subnet-id pairs. They must route to a NAT gateway and be in the same VPC. Empty makes private=true jobs fail on AWS.
+    AllowedPattern: '^$|^[a-z0-9-]+=subnet-[0-9a-f]+(,[a-z0-9-]+=subnet-[0-9a-f]+)*$'
   ExistingSecurityGroupIds:
     Type: CommaDelimitedList
     Default: ""
@@ -172,8 +200,19 @@ Parameters:
     Type: String
     Default: "3"
     AllowedValues: ["2", "3"]
+  CreatePrivateSubnets:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: In the VPC this stack creates, add one private subnet per zone and one NAT gateway (hourly and per-GB charges) so jobs labelled private=true can run. Needs a VpcCidr of /16 or /17.
 
 Rules:
+  PrivateSubnetInputs:
+    Assertions:
+      - Assert: !Or [!Equals [!Ref ExistingPrivateSubnetMap, ""], !Not [!Equals [!Ref ExistingSubnetMap, ""]]]
+        AssertDescription: ExistingPrivateSubnetMap needs ExistingSubnetMap. In the VPC this stack creates, set CreatePrivateSubnets to true instead.
+      - Assert: !Or [!Equals [!Ref CreatePrivateSubnets, "false"], !Equals [!Ref ExistingSubnetMap, ""]]
+        AssertDescription: CreatePrivateSubnets applies to the VPC this stack creates. With ExistingSubnetMap, set ExistingPrivateSubnetMap instead.
   ServerImageSource:
     Assertions:
       - Assert: !Or [!Not [!Equals [!Ref ServerSourceImage, ""]], !Not [!Equals [!Ref ServerImageUri, ""]]]
@@ -202,6 +241,8 @@ Conditions:
   UseServerImageOverride: !Not [!Equals [!Ref ServerImageUri, ""]]
   CopyServerImage: !Not [!Condition UseServerImageOverride]
   BuildRunnerImages: !Equals [!Ref RunnerImageBuild, "true"]
+  BuildGpuImage: !And [!Condition BuildRunnerImages, !Equals [!Ref RunnerImageBuildGpu, "true"]]
+  BuildWindowsImage: !And [!Condition BuildRunnerImages, !Equals [!Ref RunnerImageBuildWindows, "true"]]
   CopyImages: !Or [!Condition CopyServerImage, !Condition BuildRunnerImages]
   ScheduleRunnerImageBuild: !And [!Condition BuildRunnerImages, !Not [!Equals [!Ref RunnerImageBuildSchedule, ""]]]
   HasBuildSubnet: !Not [!Equals [!Ref RunnerImageBuildSubnetId, ""]]
@@ -210,11 +251,15 @@ Conditions:
   HasX64ImageParameter: !Not [!Equals [!Ref RunnerImageX64, ""]]
   CreateNetwork: !Equals [!Ref ExistingSubnetMap, ""]
   ThreeAZs: !And [!Condition CreateNetwork, !Equals [!Ref AvailabilityZoneCount, "3"]]
+  CreatePrivateNetwork: !And [!Condition CreateNetwork, !Equals [!Ref CreatePrivateSubnets, "true"]]
+  ThreePrivateAZs: !And [!Condition CreatePrivateNetwork, !Condition ThreeAZs]
+  HasPrivateSubnets: !Or [!Condition CreatePrivateNetwork, !Not [!Equals [!Ref ExistingPrivateSubnetMap, ""]]]
   HasExistingSGs: !Not [!Equals [!Join ["", !Ref ExistingSecurityGroupIds], ""]]
   HasX64Image: !Or [!Condition HasX64ImageParameter, !Condition BuildRunnerImages]
   UseGitHub: !Equals [!Ref CIProvider, github]
   UseGitLab: !Equals [!Ref CIProvider, gitlab]
   UseBuildkite: !Equals [!Ref CIProvider, buildkite]
+  CreateCache: !And [!Condition UseGitHub, !Equals [!Ref ObjectStorageCache, "true"]]
   CreateSpotSLR: !Equals [!Ref CreateSpotServiceLinkedRole, "true"]
   HasOIDC: !Not [!Equals [!Ref OidcIssuer, ""]]
   HasOIDCClientSecret: !And [!Condition HasOIDC, !Equals [!Ref OidcConfidentialClient, "true"]]
@@ -350,6 +395,48 @@ Resources:
             Resource: [!GetAtt Bucket.Arn, !Sub "${Bucket.Arn}/*"]
             Condition: { Bool: { "aws:SecureTransport": "false" } }
 
+  CacheBucket:
+    Type: AWS::S3::Bucket
+    Condition: CreateCache
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      LifecycleConfiguration:
+        Rules:
+          - Id: cache
+            Status: Enabled
+            Prefix: cache/
+            ExpirationInDays: !Ref CacheRetentionDays
+          - Id: abort-multipart
+            Status: Enabled
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 }
+
+  CacheBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: CreateCache
+    Properties:
+      Bucket: !Ref CacheBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource: [!GetAtt CacheBucket.Arn, !Sub "${CacheBucket.Arn}/*"]
+            Condition: { Bool: { "aws:SecureTransport": "false" } }
+
   TokenKeySecret:
     Type: AWS::SecretsManager::Secret
     Properties:
@@ -444,7 +531,7 @@ Resources:
     Condition: UseBuildkite
     Properties:
       Name: !Sub "${AWS::StackName}/buildkite/api-token"
-      Description: Optional Buildkite REST API token with read_build_logs, for failure triage logs. Empty until you put a value.
+      Description: Optional Buildkite REST API token with read_build_logs (failure triage logs), read_builds and write_builds (retry jobs whose machine was lost). Empty until you put a value.
 
   Vpc:
     Type: AWS::EC2::VPC
@@ -526,6 +613,82 @@ Resources:
     Condition: ThreeAZs
     Properties: { SubnetId: !Ref Subnet2, RouteTableId: !Ref PublicRouteTable }
 
+  NatAddress:
+    Type: AWS::EC2::EIP
+    Condition: CreatePrivateNetwork
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      Domain: vpc
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-runners-nat" }]
+
+  NatGateway:
+    Type: AWS::EC2::NatGateway
+    Condition: CreatePrivateNetwork
+    DependsOn: [DefaultRoute, Subnet0Routes]
+    Properties:
+      AllocationId: !GetAtt NatAddress.AllocationId
+      SubnetId: !Ref Subnet0
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-runners" }]
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Condition: CreatePrivateNetwork
+    Properties:
+      VpcId: !Ref Vpc
+
+  PrivateDefaultRoute:
+    Type: AWS::EC2::Route
+    Condition: CreatePrivateNetwork
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGateway
+
+  PrivateSubnet0:
+    Type: AWS::EC2::Subnet
+    Condition: CreatePrivateNetwork
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      CidrBlock: !Select [3, !Cidr [!Ref VpcCidr, 6, 12]]
+      MapPublicIpOnLaunch: false
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-runners-private-0" }]
+
+  PrivateSubnet0Routes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreatePrivateNetwork
+    Properties: { SubnetId: !Ref PrivateSubnet0, RouteTableId: !Ref PrivateRouteTable }
+
+  PrivateSubnet1:
+    Type: AWS::EC2::Subnet
+    Condition: CreatePrivateNetwork
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      CidrBlock: !Select [4, !Cidr [!Ref VpcCidr, 6, 12]]
+      MapPublicIpOnLaunch: false
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-runners-private-1" }]
+
+  PrivateSubnet1Routes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreatePrivateNetwork
+    Properties: { SubnetId: !Ref PrivateSubnet1, RouteTableId: !Ref PrivateRouteTable }
+
+  PrivateSubnet2:
+    Type: AWS::EC2::Subnet
+    Condition: ThreePrivateAZs
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [2, !GetAZs ""]
+      CidrBlock: !Select [5, !Cidr [!Ref VpcCidr, 6, 12]]
+      MapPublicIpOnLaunch: false
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-runners-private-2" }]
+
+  PrivateSubnet2Routes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: ThreePrivateAZs
+    Properties: { SubnetId: !Ref PrivateSubnet2, RouteTableId: !Ref PrivateRouteTable }
+
   RunnerSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Condition: CreateNetwork
@@ -584,7 +747,7 @@ Resources:
               instanceProfile: ${RunnerInstanceProfile}
               network:
                 ${AWS::Region}:
-                  subnets: {${Subnets}}
+                  subnets: {${Subnets}}${PrivateSubnets}
                   securityGroupIds: [${SecurityGroups}]
           ci:
             ${CIBlock}
@@ -594,10 +757,13 @@ Resources:
             adminTokenSecretName: auth/admin-token
             sessionKeySecretName: auth/session-keys
           ${OIDCBlock}
+          ${CacheBlock}
           images:
             ubuntu24-full-arm64:
               aws: "${Arm64Image}"
           ${X64Image}
+          ${GpuImage}
+          ${WindowsImage}
         - UrlHost: !Select [2, !Split ["/", !GetAtt FunctionUrl.FunctionUrl]]
           Subnets: !If
             - CreateNetwork
@@ -606,6 +772,18 @@ Resources:
               - !Sub "${Subnet0.AvailabilityZone}: ${Subnet0}, ${Subnet1.AvailabilityZone}: ${Subnet1}, ${Subnet2.AvailabilityZone}: ${Subnet2}"
               - !Sub "${Subnet0.AvailabilityZone}: ${Subnet0}, ${Subnet1.AvailabilityZone}: ${Subnet1}"
             - !Join [", ", !Split [",", !Join [": ", !Split ["=", !Ref ExistingSubnetMap]]]]
+          PrivateSubnets: !If
+            - HasPrivateSubnets
+            - !Sub
+              - "\n        privateSubnets: {${Map}}"
+              - Map: !If
+                  - CreatePrivateNetwork
+                  - !If
+                    - ThreePrivateAZs
+                    - !Sub "${PrivateSubnet0.AvailabilityZone}: ${PrivateSubnet0}, ${PrivateSubnet1.AvailabilityZone}: ${PrivateSubnet1}, ${PrivateSubnet2.AvailabilityZone}: ${PrivateSubnet2}"
+                    - !Sub "${PrivateSubnet0.AvailabilityZone}: ${PrivateSubnet0}, ${PrivateSubnet1.AvailabilityZone}: ${PrivateSubnet1}"
+                  - !Join [", ", !Split [",", !Join [": ", !Split ["=", !Ref ExistingPrivateSubnetMap]]]]
+            - ""
           SecurityGroups: !If
             - CreateNetwork
             - !Ref RunnerSecurityGroup
@@ -623,6 +801,18 @@ Resources:
             - !Sub
               - "  ubuntu24-full-x64:\n    aws: \"${Image}\""
               - Image: !If [HasX64ImageParameter, !Ref RunnerImageX64, !Sub "${RunnerImageParameterPrefix}images/ubuntu24-full-x64"]
+            - ""
+          GpuImage: !If
+            - BuildGpuImage
+            - !Sub "  ubuntu24-gpu-x64:\n    aws: \"${RunnerImageParameterPrefix}images/ubuntu24-gpu-x64\""
+            - ""
+          WindowsImage: !If
+            - BuildWindowsImage
+            - !Sub "  windows25-full-x64:\n    aws: \"${RunnerImageParameterPrefix}images/windows25-full-x64\""
+            - ""
+          CacheBlock: !If
+            - CreateCache
+            - !Sub "cache: {retentionDays: ${CacheRetentionDays}, aws: {bucket: ${CacheBucket}, region: ${AWS::Region}}}"
             - ""
           OIDCBlock: !If
             - HasOIDC
@@ -1065,6 +1255,15 @@ Resources:
                 Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
                 Condition:
                   StringEquals: { "aws:ResourceTag/spotlane-builder": installer }
+              - !If
+                - BuildWindowsImage
+                - Sid: ReadWindowsBuildPassword
+                  Effect: Allow
+                  Action: ec2:GetPasswordData
+                  Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                  Condition:
+                    StringEquals: { "aws:ResourceTag/spotlane-builder": installer }
+                - !Ref AWS::NoValue
               - Sid: CleanupBuildVolumes
                 Effect: Allow
                 Action: ec2:DeleteVolume
@@ -1108,7 +1307,12 @@ Resources:
         PrivilegedMode: false
         EnvironmentVariables:
           - { Name: SPOTLANE_CLOUD, Type: PLAINTEXT, Value: aws }
-          - { Name: SPOTLANE_IMAGES, Type: PLAINTEXT, Value: ubuntu24-full-x64 ubuntu24-full-arm64 }
+          - Name: SPOTLANE_IMAGES
+            Type: PLAINTEXT
+            Value: !Sub
+              - "ubuntu24-full-x64 ubuntu24-full-arm64${Gpu}${Windows}"
+              - Gpu: !If [BuildGpuImage, " ubuntu24-gpu-x64", ""]
+                Windows: !If [BuildWindowsImage, " windows25-full-x64", ""]
           - { Name: SPOTLANE_KEEP, Type: PLAINTEXT, Value: !Ref RunnerImageKeep }
           - { Name: SPOTLANE_AWS_PARAMETER_PREFIX, Type: PLAINTEXT, Value: !Sub "${RunnerImageParameterPrefix}images" }
           - { Name: PKR_VAR_aws_region, Type: PLAINTEXT, Value: !Ref "AWS::Region" }
@@ -1139,6 +1343,10 @@ Resources:
       ProjectName: !Ref RunnerImageProject
       BuilderImage: !Sub "${BuilderRepository.RepositoryUri}@${BuilderImageCopy.ImageDigest}"
       ParameterPath: !Sub "${RunnerImageParameterPrefix}images"
+      ExtraImages: !Sub
+        - "${Gpu} ${Windows}"
+        - Gpu: !If [BuildGpuImage, ubuntu24-gpu-x64, none]
+          Windows: !If [BuildWindowsImage, windows25-full-x64, none]
 
   RunnerImageSchedulerRole:
     Type: AWS::IAM::Role
@@ -1255,13 +1463,27 @@ Resources:
                 Effect: Allow
                 Action: s3:ListBucket
                 Resource: !GetAtt Bucket.Arn
+              - !If
+                - CreateCache
+                - Sid: CacheObjects
+                  Effect: Allow
+                  Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload]
+                  Resource: !Sub "${CacheBucket.Arn}/cache/*"
+                - !Ref "AWS::NoValue"
+              - !If
+                - CreateCache
+                - Sid: CacheList
+                  Effect: Allow
+                  Action: s3:ListBucket
+                  Resource: !GetAtt CacheBucket.Arn
+                - !Ref "AWS::NoValue"
         - PolicyName: ec2-runners
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
               - Sid: Discover
                 Effect: Allow
-                Action: [ec2:DescribeInstanceTypes, ec2:DescribeSpotPriceHistory, ec2:DescribeImages, ec2:DescribeInstances, pricing:GetProducts]
+                Action: [ec2:DescribeInstanceTypes, ec2:DescribeSpotPriceHistory, ec2:DescribeImages, ec2:DescribeInstances, ec2:DescribeSnapshots, pricing:GetProducts]
                 Resource: "*"
               - Sid: LaunchTaggedOnly
                 Effect: Allow
@@ -1293,6 +1515,42 @@ Resources:
               - Sid: TerminateManagedOnly
                 Effect: Allow
                 Action: ec2:TerminateInstances
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                Condition:
+                  StringEquals: { "aws:ResourceTag/spotlane-managed": "true" }
+              - Sid: RestoreManagedSnapshots
+                Effect: Allow
+                Action: ec2:RunInstances
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*"
+                Condition:
+                  StringEquals: { "aws:ResourceTag/spotlane-managed": "true" }
+              - Sid: SnapshotManagedVolumes
+                Effect: Allow
+                Action: ec2:CreateSnapshot
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+                Condition:
+                  StringEquals: { "aws:ResourceTag/spotlane-managed": "true" }
+              - Sid: CreateTaggedSnapshots
+                Effect: Allow
+                Action: ec2:CreateSnapshot
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*"
+                Condition:
+                  StringEquals: { "aws:RequestTag/spotlane-managed": "true" }
+              - Sid: TagOnSnapshot
+                Effect: Allow
+                Action: ec2:CreateTags
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*"
+                Condition:
+                  StringEquals: { "ec2:CreateAction": CreateSnapshot }
+              - Sid: DeleteManagedSnapshots
+                Effect: Allow
+                Action: ec2:DeleteSnapshot
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*"
+                Condition:
+                  StringEquals: { "aws:ResourceTag/spotlane-managed": "true" }
+              - Sid: StopStartManagedOnly
+                Effect: Allow
+                Action: [ec2:StartInstances, ec2:StopInstances]
                 Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
                 Condition:
                   StringEquals: { "aws:ResourceTag/spotlane-managed": "true" }
@@ -1343,8 +1601,14 @@ Resources:
               - !Ref RunnerImageArm64
               - !Ref RunnerImageX64
               - !Ref RunnerImageBuild
+              - !Ref RunnerImageBuildGpu
+              - !Ref RunnerImageBuildWindows
               - !Ref RunnerImageParameterPrefix
+              - !Ref ObjectStorageCache
+              - !Ref CacheRetentionDays
               - !Ref ExistingSubnetMap
+              - !Ref ExistingPrivateSubnetMap
+              - !Ref CreatePrivateSubnets
               - !Join [",", !Ref ExistingSecurityGroupIds]
               - !Ref PricingRegion
               - !Ref AvailabilityZoneCount
@@ -1462,6 +1726,10 @@ Outputs:
     Value: !Sub "${AWS::StackName}/"
   TableName:
     Value: !Ref Table
+  CacheBucketName:
+    Condition: CreateCache
+    Description: S3 bucket with the cache entries of jobs labelled extras=s3-cache.
+    Value: !Ref CacheBucket
   QueueURL:
     Value: !Ref Queue
   DeadLetterQueueURL:

@@ -1,6 +1,6 @@
 # images
 
-Packer templates for the builtin Linux runner images (`pkg/config` `builtinImages`):
+Packer templates for the builtin runner images (`pkg/config` `builtinImages`):
 
 | Image | Base | Clouds |
 |---|---|---|
@@ -8,10 +8,13 @@ Packer templates for the builtin Linux runner images (`pkg/config` `builtinImage
 | `ubuntu24-full-arm64` | Ubuntu 24.04 LTS server, arm64 | AWS, GCP, Azure |
 | `ubuntu22-full-x64` | Ubuntu 22.04 LTS server, amd64 | AWS, GCP, Azure |
 | `ubuntu22-full-arm64` | Ubuntu 22.04 LTS server, arm64 | AWS, GCP, Azure |
+| `ubuntu24-gpu-x64` | Ubuntu 24.04 LTS server, amd64, NVIDIA driver | AWS, GCP, Azure |
+| `windows25-full-x64` | Windows Server 2025 Datacenter, amd64 | AWS, GCP, Azure |
 
 One definition (`packer/`) builds all three clouds. The variant is chosen by
-`vars/<image>.pkrvars.hcl` (`ubuntu_release`, `arch`). `ubuntu24-gpu-x64` and
-`windows25-full-x64` are not covered here.
+`vars/<image>.pkrvars.hcl` (`ubuntu_release` or `windows_release`, `arch`, `flavor`). The GPU and
+Windows images are opt-in everywhere because they need a more expensive build VM; see
+[GPU image](#gpu-image) and [Windows image](#windows-image).
 
 On boot the cloud runs the Spotlane user data (cloud-init on AWS and Azure, the GCP guest
 environment's `startup-script` on GCP). It writes the job token and execs
@@ -24,8 +27,12 @@ packer/plugins.pkr.hcl     pinned plugins (amazon 1.8.4, googlecompute 1.2.9, az
 packer/variables.pkr.hcl   all knobs, tool versions and checksums
 packer/locals.pkr.hcl      base image selection per release/arch/cloud, names, tags
 packer/sources.pkr.hcl     amazon-ebs, googlecompute, azure-arm
-packer/build.pkr.hcl       provisioning order, Azure deprovision, manifest post-processor
-scripts/*.sh               provisioning, run as root in order
+packer/gpu.pkr.hcl         GPU flavor: build VM types, driver versions, verification switch
+packer/windows.pkr.hcl     Windows: variables, the three sources, provisioning order
+packer/build.pkr.hcl       Linux provisioning order, Azure deprovision, manifest post-processor
+scripts/*.sh               Linux provisioning, run as root in order
+scripts/windows/*.ps1      Windows provisioning, run as administrator in order
+tools/parse-powershell.sh  parses the PowerShell scripts (needs pwsh; required in CI)
 tools/manifest2images.py   Packer manifest -> server.yaml images: map
 vars/                      per-image var files, cloud.example.pkrvars.hcl
 ```
@@ -42,6 +49,8 @@ make init
 make check                                                  # fmt -check, validate -syntax-only, shellcheck
 make build IMAGE=ubuntu24-full-x64 CLOUD=aws                # CLOUD=aws|gcp|azure|all|aws,gcp
 make build-all IMAGES="ubuntu24-full-x64 ubuntu24-full-arm64" CLOUD=all
+make build IMAGE=ubuntu24-gpu-x64 CLOUD=gcp                 # needs GPU quota
+make build IMAGE=windows25-full-x64 CLOUD=aws
 make images-yaml                                            # prints the images: map
 ```
 
@@ -65,7 +74,8 @@ Build sequence (`packer/build.pkr.hcl`):
    The binary is uploaded to `/tmp/spotlane` only after this step, because `/tmp` is cleared at boot.
 3. `10-packages.sh` toolchain and actions/runner .NET dependencies.
 4. `20-spotlane.sh` binary, `runner` user, directories, sshd and journald drop-ins.
-5. `30-docker.sh`, `40-node.sh`, `50-ci-runners.sh`.
+5. `30-docker.sh`, `35-nvidia.sh` (does nothing unless `flavor = "gpu"`), `40-node.sh`,
+   `50-ci-runners.sh`.
 6. `60-cloud.sh` per-cloud checks.
 7. `90-cleanup.sh` writes `/etc/spotlane/image.json`, cleans apt, logs, cloud-init state,
    machine-id, SSH host keys and authorized keys.
@@ -76,7 +86,7 @@ Build sequence (`packer/build.pkr.hcl`):
 
 Installers build these images in the operator's own account; Spotlane hosts no runner images.
 Each release publishes `ghcr.io/spotlane/spotlane-image-builder` (linux/amd64): Packer 1.16.3
-with the pinned plugins, these templates, the release's linux `spotlane` binaries, the AWS CLI
+with the pinned plugins, these templates, the release's linux and windows/amd64 `spotlane` binaries, the AWS CLI
 and the Azure CLI. `deploy/scripts/pin-release.sh` pins its digest into every installer, next
 to the server image.
 
@@ -93,7 +103,7 @@ publishes the AWS SSM parameters, and prunes older images it built itself (label
 | Variable | Meaning |
 |---|---|
 | `SPOTLANE_CLOUD` | `aws`, `gcp` or `azure` |
-| `SPOTLANE_IMAGES` | space-separated image names, default `ubuntu24-full-x64 ubuntu24-full-arm64` |
+| `SPOTLANE_IMAGES` | space-separated image names, default `ubuntu24-full-x64 ubuntu24-full-arm64`; add `ubuntu24-gpu-x64` or `windows25-full-x64` to opt in |
 | `SPOTLANE_KEEP` | images kept per name |
 | `SPOTLANE_AWS_PARAMETER_PREFIX` | SSM path for the AMI parameters, default `/spotlane/images` |
 | `PKR_VAR_<name>` | any Packer variable from `packer/variables.pkr.hcl` |
@@ -195,6 +205,86 @@ except where the package metadata gives them.
 - cloud-init is kept, including the cloud-specific datasource configuration of the Canonical
   image. `cloud-init clean --logs --seed --machine-id` resets it so the next boot is a first
   boot (https://docs.cloud-init.io/en/latest/reference/cli.html).
+
+## GPU image
+
+`ubuntu24-gpu-x64` is the full image plus the NVIDIA driver and the NVIDIA Container Toolkit. The
+server uses it by default for `gpu=N` jobs on Linux x64. There is no CUDA toolkit: the driver
+carries the CUDA driver API, and frameworks and CUDA containers bring their own runtime, so the
+several GB of toolkit would serve only jobs that compile CUDA code on the host.
+
+| Component | Version | Source |
+|---|---|---|
+| Driver, open kernel modules (DKMS), compute packages only | branch 580, `nvidia_driver_version` 580.196.11 | NVIDIA CUDA apt repository, key `EB693B3035CD5710E231E123A4B469963BF863CC`, version held by `nvidia-driver-pinning-<version>` (https://docs.nvidia.com/datacenter/tesla/driver-installation-guide/ubuntu.html) |
+| Fabric Manager | same as the driver | same repository; starts only when the VM has NVSwitch devices |
+| Container Toolkit | `nvidia_container_toolkit_version` 1.20.3-1 | `nvidia.github.io/libnvidia-container`, key `C95B321B61E88C1809C4F759DDCAE044F796ECB0` (https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) |
+
+The `nvidia` runtime is registered in Docker but is not the default: use `docker run --gpus all`.
+
+Open kernel modules need a Turing or newer GPU. T4, A10G, L4, A100, H100 and the newer ones are
+covered. K80, M60, P4, P100 and V100 are not, and the server does not offer them to this image.
+
+Azure has two drivers (https://learn.microsoft.com/en-us/azure/virtual-machines/linux/n-series-driver-setup).
+`azure_gpu_driver` picks one per image and must match `clouds.azure.gpuDriver` on the server:
+
+| Value | Driver | Sizes |
+|---|---|---|
+| `cuda` (default) | the one above | NCasT4_v3, NC_A100_v4, NCads_H100_v5 |
+| `grid` | GRID 580.178.04, redistributed by Microsoft, pinned by SHA-256 | NCasT4_v3, NVadsA10_v5, NCv6 |
+
+AWS G6f and Gr6f (fractional GPUs) need a GRID driver and G4ad has AMD GPUs, so neither is offered
+(https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/install-nvidia-driver.html).
+
+Verification: the build VM has a T4 (`g4dn.xlarge`, `n1-standard-4` with `nvidia-tesla-t4`,
+`Standard_NC4as_T4_v3`). `35-nvidia.sh` checks that DKMS built the module for the running kernel,
+loads it, runs `nvidia-smi`, compares the version, and runs `nvidia-smi` in a container with
+`--gpus all`. Any failure fails the build, and so does a build VM without a GPU.
+`gpu_verify = false` allows a build VM without a GPU; then only the DKMS build is checked.
+
+The modules are not signed for Secure Boot. GPU builds ignore `gcp_shielded_vm`, and GPU runners
+cannot use Secure Boot. The GCP root disk is 40 GB, the documented minimum with attached GPUs
+(https://docs.cloud.google.com/compute/docs/gpus/create-gpu-vm-general-purpose).
+
+Quota for the build: AWS "Running On-Demand G and VT instances" (4 vCPU), GCP `NVIDIA_T4_GPUS` in
+the region and `GPUS_ALL_REGIONS`, Azure "Standard NCASv3_T4 Family" (4 vCPU). `gcp_zone` must
+offer T4.
+
+## Windows image
+
+`windows25-full-x64` holds Docker Engine (Windows containers), Git with Git LFS and bash,
+PowerShell 7, Python, Node.js, 7-Zip, jq, gitlab-runner, buildkite-agent, the prefetched GitHub
+runner and the agent. Downloads are pinned by SHA-256 in `packer/windows.pkr.hcl`. Visual Studio
+Build Tools, SDKs and container base images are not included: they add tens of GB, and
+`actions/setup-*` or a job step can install them.
+
+| Cloud | Base image | Connection | Generalized with |
+|---|---|---|---|
+| AWS | owner `amazon`, `Windows_Server-2025-English-Full-Base-*` | WinRM over HTTPS, enabled by user data | `EC2Launch.exe sysprep --clean` (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2launch-v2-settings.html) |
+| GCP | `windows-cloud`, family `windows-2025` | WinRM over HTTPS, password reset through the guest agent | `GCESysprep -NoShutdown` (https://docs.cloud.google.com/compute/docs/instances/windows/creating-windows-os-image) |
+| Azure | `MicrosoftWindowsServer:WindowsServer:2025-datacenter-g2` (`azure_windows_sku`) | WinRM over HTTPS, enabled by a custom script | `Sysprep /oobe /generalize /mode:vm` (https://learn.microsoft.com/en-us/azure/virtual-machines/windows/prepare-for-upload-vhd-image) |
+
+- The WinRM listener uses a throwaway self-signed certificate, so Packer skips certificate
+  validation. Open `tcp:5986` only from the build host.
+- `C:\Program Files\Spotlane\spotlane.exe` is the agent, `C:\spotlane\work` the work directory,
+  `C:\spotlane\cache\runner` the runner cache and `C:\spotlane\image.json` the image description.
+- Windows Update is off. Updates arrive with the next image build from a newer base image.
+- AWS: EC2Launch does not set an Administrator password (`setAdminAccount: doNothing`), and the
+  SSM Agent is disabled.
+- Azure stores custom data in `C:\AzureData\CustomData.bin` and does not run it
+  (https://learn.microsoft.com/en-us/azure/virtual-machines/custom-data). The scheduled task
+  "Spotlane user data" runs as SYSTEM at startup, waits until setup is complete and the file ends
+  with `# spotlane-user-data-end`, then runs it. A Custom Script Extension would have put a second
+  long-running operation and another copy of the token into every launch.
+- Disks: 60 GB on AWS and GCP, 127 GiB on Azure (the marketplace disk). The server asks for at
+  least 128 GiB for every Windows job.
+- The Windows licence is part of the VM price on all three clouds, for build VMs too.
+- Microsoft's terms apply to images of Windows Server; keep them in your own account.
+
+Extra permissions for a Windows build: AWS `ec2:GetPasswordData`, GCP
+`compute.instances.getSerialPortOutput` (Packer reads the generated password from the serial
+port). Azure needs nothing more, because the build uses no Key Vault.
+
+Not tested without a live build: see [Validation](#validation).
 
 ## Per-cloud decisions
 
@@ -358,9 +448,15 @@ the shared form instead of the resource ID), `--json`. Several manifest files ca
 
 ## Validation
 
-`make check` runs `packer fmt -check`, `packer validate -syntax-only` for the four var files,
-shellcheck and a Python syntax check, without plugins or credentials. A full
+`make check` runs `packer fmt -check`, `packer validate -syntax-only` for every var file,
+shellcheck, a PowerShell parse (skipped without `pwsh`, except in CI) and a Python syntax check,
+without plugins or credentials. A full
 `packer validate` needs `make init` and resolves no cloud resources, but loads the plugins.
+
+Only a live build shows that the base image names resolve, that Packer connects over WinRM, that
+the installers accept their silent options, that the NVIDIA module loads, and that a VM created
+from the generalized image runs its user data. Run one job per cloud and image after the first
+build.
 
 ## Agent integration
 

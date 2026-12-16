@@ -42,7 +42,7 @@ type ManifestOptions struct {
 func permissions(repoRunners bool) map[string]string {
 	p := map[string]string{
 		"organization_self_hosted_runners": "write",
-		"actions":                          "read",
+		"actions":                          "write",
 		"contents":                         "read",
 		"metadata":                         "read",
 	}

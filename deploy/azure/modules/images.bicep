@@ -7,6 +7,8 @@ param serverPrincipalId string
 var architectures = {
   'ubuntu24-full-x64': 'x64'
   'ubuntu24-full-arm64': 'Arm64'
+  'ubuntu24-gpu-x64': 'x64'
+  'windows25-full-x64': 'x64'
 }
 
 var roles = {
@@ -33,7 +35,7 @@ resource definitions 'Microsoft.Compute/galleries/images@2023-07-03' = [
     name: img
     location: location
     properties: {
-      osType: 'Linux'
+      osType: startsWith(img, 'windows') ? 'Windows' : 'Linux'
       osState: 'Generalized'
       hyperVGeneration: 'V2'
       architecture: architectures[img]

@@ -225,7 +225,7 @@ variable "buildkite_api_token_version" {
 }
 
 variable "buildkite_api_token" {
-  description = "Optional Buildkite REST API token with read_build_logs, used only to read job logs for failure triage. Write-only: never stored in state."
+  description = "Optional Buildkite REST API token. read_build_logs lets failure triage read job logs; read_builds and write_builds let Spotlane retry jobs whose machine was lost. Write-only: never stored in state."
   type        = string
   default     = null
   sensitive   = true
@@ -284,6 +284,23 @@ variable "bootstrap_retention_days" {
   description = "Days before leftover objects under bootstrap/ are deleted. The server deletes them when a job ends; this is a backstop."
   type        = number
   default     = 2
+}
+
+variable "object_storage_cache" {
+  description = "Create the Cloud Storage bucket used by GitHub Actions jobs with the label extras=s3-cache. The bucket costs nothing until a job uses it. Ignored without github."
+  type        = bool
+  default     = true
+}
+
+variable "cache_retention_days" {
+  description = "Days before a cache entry expires, counted from when it was saved."
+  type        = number
+  default     = 10
+
+  validation {
+    condition     = var.cache_retention_days >= 1 && var.cache_retention_days <= 365 && floor(var.cache_retention_days) == var.cache_retention_days
+    error_message = "cache_retention_days must be a whole number from 1 to 365."
+  }
 }
 
 variable "deletion_protection" {
@@ -391,6 +408,12 @@ variable "runner_nat" {
   default     = false
 }
 
+variable "runner_private_regions" {
+  description = "With runner_subnetworks and runner_external_ip = true: the regions whose host network gives the runner subnet Cloud NAT, so jobs with private=true may run there without an external IP. Not used on the module's own network, where every region with a NAT gateway (runner_nat) qualifies."
+  type        = list(string)
+  default     = []
+}
+
 variable "runner_image_projects" {
   description = "Projects other than project_id that hold runner images. The controller gets roles/compute.imageUser in each, so runner_images may reference projects allowed by compute.trustedImageProjects."
   type        = list(string)
@@ -439,13 +462,13 @@ variable "runner_image_builder" {
 }
 
 variable "runner_image_build_images" {
-  description = "Runner images the builder job builds. Each one is published to the image family spotlane-<name> in project_id."
+  description = "Runner images the builder job builds. Each one is published to the image family spotlane-<name> in project_id. ubuntu24-gpu-x64 (needs T4 quota in the build region) and windows25-full-x64 (Windows licence on the build VM) cost more to build and are opt-in."
   type        = list(string)
   default     = ["ubuntu24-full-x64", "ubuntu24-full-arm64"]
 
   validation {
-    condition     = length(var.runner_image_build_images) > 0 && length(distinct(var.runner_image_build_images)) == length(var.runner_image_build_images) && alltrue([for i in var.runner_image_build_images : can(regex("^ubuntu(22|24)-full-(x64|arm64)$", i))])
-    error_message = "runner_image_build_images must be a non-empty list of distinct names out of ubuntu24-full-x64, ubuntu24-full-arm64, ubuntu22-full-x64 and ubuntu22-full-arm64."
+    condition     = length(var.runner_image_build_images) > 0 && length(distinct(var.runner_image_build_images)) == length(var.runner_image_build_images) && alltrue([for i in var.runner_image_build_images : can(regex("^(ubuntu(22|24)-full-(x64|arm64)|ubuntu24-gpu-x64|windows25-full-x64)$", i))])
+    error_message = "runner_image_build_images must be a non-empty list of distinct names out of ubuntu24-full-x64, ubuntu24-full-arm64, ubuntu22-full-x64, ubuntu22-full-arm64, ubuntu24-gpu-x64 and windows25-full-x64."
   }
 }
 

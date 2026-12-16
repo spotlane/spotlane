@@ -38,25 +38,28 @@ func (e OSExecutor) Run(ctx context.Context, spec ExecSpec) (int, error) {
 	cmd.Stdout = spec.Stdout
 	cmd.Stderr = spec.Stderr
 	cmd.WaitDelay = grace
-	setProcessGroup(cmd)
+	group, err := newProcessGroup(cmd)
+	if err != nil {
+		return -1, err
+	}
+	defer group.close()
 	if err := setCredential(cmd, spec.User); err != nil {
 		return -1, err
 	}
-	if err := cmd.Start(); err != nil {
+	if err := group.start(); err != nil {
 		return -1, fmt.Errorf("agent: start runner: %w", err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	var err error
 	select {
 	case err = <-done:
 	case <-ctx.Done():
-		terminateGroup(cmd)
+		group.terminate()
 		t := time.NewTimer(grace)
 		select {
 		case err = <-done:
 		case <-t.C:
-			killGroup(cmd)
+			group.kill()
 			err = <-done
 		}
 		t.Stop()

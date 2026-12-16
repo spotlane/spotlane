@@ -122,6 +122,7 @@ resource "google_cloud_run_v2_service" "this" {
     google_service_account_iam_member.tasks_agent_act_as_controller,
     google_cloud_tasks_queue_iam_member.controller_enqueue,
     google_storage_bucket_iam_member.controller_objects,
+    google_storage_bucket_iam_member.controller_cache_objects,
     google_firestore_index.jobs_org_state_queued,
     google_firestore_index.jobs_org_queued,
     google_firestore_index.jobs_state_queued,

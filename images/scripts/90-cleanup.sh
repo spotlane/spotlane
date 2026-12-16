@@ -29,12 +29,15 @@ jq -n \
   --arg git "$(version_of git --version)" \
   --arg gitlabRunner "$(version_of gitlab-runner --version)" \
   --arg buildkiteAgent "$(version_of buildkite-agent --version)" \
+  --arg gpuDriver "$(if [ "${GPU_FLAVOR}" = "true" ]; then modinfo -k "$(uname -r)" -F version nvidia 2>/dev/null || true; fi)" \
+  --arg containerToolkit "$(if [ "${GPU_FLAVOR}" = "true" ]; then version_of nvidia-ctk --version; fi)" \
   --arg githubRunner "${GITHUB_RUNNER_VERSION}" \
   --arg githubRunnerCached "${GITHUB_RUNNER_PREFETCH}" \
   '{name: $name, version: $version, cloud: $cloud, arch: $arch, ubuntu: $ubuntu, kernel: $kernel, built: $built,
     tools: {spotlane: $spotlane, docker: $docker, buildx: $buildx, compose: $compose, node: $node, python: $python,
             git: $git, gitlabRunner: $gitlabRunner, buildkiteAgent: $buildkiteAgent,
-            githubRunner: (if $githubRunnerCached == "true" then $githubRunner else "" end)}}' \
+            githubRunner: (if $githubRunnerCached == "true" then $githubRunner else "" end)}}
+    + (if $gpuDriver == "" then {} else {gpuDriver: $gpuDriver, containerToolkit: $containerToolkit} end)' \
   >/etc/spotlane/image.json
 chmod 0644 /etc/spotlane/image.json
 cat /etc/spotlane/image.json

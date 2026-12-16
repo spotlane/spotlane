@@ -33,6 +33,8 @@ locals {
     var.runner_nat ? var.runner_regions : (local.image_build ? { for r, c in var.runner_regions : r => c if r == local.build_region } : {})
   )
 
+  private_regions = local.shared_vpc ? var.runner_private_regions : keys(local.nat_regions)
+
   nat_manual = var.runner_nat && length(var.runner_nat_addresses) > 0
   nat_address_ids = local.nat_manual ? {
     for r, addrs in var.runner_nat_addresses : r => [for a in addrs : trimprefix(a, "https://www.googleapis.com/compute/v1/")]
@@ -125,6 +127,7 @@ locals {
       serviceAccount = google_service_account.runner.email
     },
     local.shared_vpc ? {} : { network = google_compute_network.runners[0].id },
+    var.runner_external_ip && length(local.private_regions) > 0 ? { privateRegions = sort(local.private_regions) } : {},
     var.runner_disk_type == null ? {} : { diskType = var.runner_disk_type },
     length(var.runner_families) == 0 ? {} : { families = var.runner_families },
   )
@@ -162,6 +165,7 @@ locals {
       images = { for n, ref in local.runner_images : n => { gcp = ref } }
     },
     length(local.scheduler_cfg) == 0 ? {} : { scheduler = local.scheduler_cfg },
+    local.cache_cfg,
   )
 }
 
@@ -190,6 +194,10 @@ resource "terraform_data" "options_check" {
     precondition {
       condition     = local.shared_vpc || var.runner_external_ip || var.runner_nat
       error_message = "Runners in the module's own network need internet egress: set runner_external_ip = true or runner_nat = true."
+    }
+    precondition {
+      condition     = length(var.runner_private_regions) == 0 || (local.shared_vpc && length(setsubtract(var.runner_private_regions, local.runner_regions)) == 0)
+      error_message = "runner_private_regions lists runner_subnetworks regions whose host network provides Cloud NAT; on the module's own network set runner_nat = true instead."
     }
     precondition {
       condition     = length(var.runner_nat_addresses) == 0 || (var.runner_nat && !local.shared_vpc && toset(keys(var.runner_nat_addresses)) == toset(keys(var.runner_regions)))

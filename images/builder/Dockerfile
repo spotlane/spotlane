@@ -34,6 +34,7 @@ RUN packer init /opt/spotlane/images/packer \
 ARG VERSION=dev
 COPY dist/build/spotlane-${VERSION}-linux-amd64/spotlane /opt/spotlane/bin/spotlane-linux-amd64
 COPY dist/build/spotlane-${VERSION}-linux-arm64/spotlane /opt/spotlane/bin/spotlane-linux-arm64
+COPY dist/build/spotlane-${VERSION}-windows-amd64/spotlane.exe /opt/spotlane/bin/spotlane-windows-amd64.exe
 ENV SPOTLANE_VERSION=${VERSION}
 
 USER 10001:10001

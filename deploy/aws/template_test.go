@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -181,6 +182,8 @@ func (s *stack) ref(name string) any {
 			return "spotlane-Table-ABC"
 		case "Bucket":
 			return "spotlane-bucket-abc"
+		case "CacheBucket":
+			return "spotlane-cachebucket-abc"
 		case "RunnerInstanceProfile":
 			return "spotlane-RunnerInstanceProfile-ABC"
 		case "ServerRepository":
@@ -189,6 +192,9 @@ func (s *stack) ref(name string) any {
 			return fakeBuilderRepository
 		case "RunnerImageProject":
 			return fakeStack + "-runner-images"
+		}
+		if n, ok := strings.CutPrefix(name, "PrivateSubnet"); ok {
+			return "subnet-1000000000000000" + n
 		}
 		if strings.HasPrefix(name, "Subnet") {
 			return "subnet-0000000000000000" + strings.TrimPrefix(name, "Subnet")
@@ -208,7 +214,7 @@ func (s *stack) getAtt(res, attr string) any {
 	switch {
 	case res == "FunctionUrl" && attr == "FunctionUrl":
 		return "https://abcdefghijklmnopqrstuvwxyz012345.lambda-url." + fakeRegion + ".on.aws/"
-	case strings.HasPrefix(res, "Subnet") && attr == "AvailabilityZone":
+	case (strings.HasPrefix(res, "Subnet") || strings.HasPrefix(res, "PrivateSubnet")) && attr == "AvailabilityZone":
 		return fakeRegion + string(rune('a'+int(res[len(res)-1]-'0')))
 	case res == "ServerRepository" && attr == "RepositoryUri":
 		return fakeAccount + ".dkr.ecr." + fakeRegion + ".amazonaws.com/" + fakeRepository
@@ -433,6 +439,7 @@ type serverConfig struct {
 			InstanceProfile string   `yaml:"instanceProfile"`
 			Network         map[string]struct {
 				Subnets          map[string]string `yaml:"subnets"`
+				PrivateSubnets   map[string]string `yaml:"privateSubnets"`
 				SecurityGroupIDs []string          `yaml:"securityGroupIds"`
 			} `yaml:"network"`
 		} `yaml:"aws"`
@@ -451,6 +458,13 @@ type serverConfig struct {
 	} `yaml:"identity"`
 	Auth   authConfig                   `yaml:"auth"`
 	Images map[string]map[string]string `yaml:"images"`
+	Cache  *struct {
+		RetentionDays int `yaml:"retentionDays"`
+		AWS           struct {
+			Bucket string `yaml:"bucket"`
+			Region string `yaml:"region"`
+		} `yaml:"aws"`
+	} `yaml:"cache"`
 }
 
 type authConfig struct {
@@ -620,6 +634,11 @@ func TestServerConfigRenders(t *testing.T) {
 					t.Errorf("ci.%s present = %v", k, v)
 				}
 			}
+			if want := tc.ci == "github" && tc.params["ObjectStorageCache"] != "false"; want != (c.Cache != nil) {
+				t.Errorf("cache = %+v, want present %v", c.Cache, want)
+			} else if want && (c.Cache.RetentionDays != 10 || c.Cache.AWS.Region != fakeRegion || c.Cache.AWS.Bucket == "" || c.Cache.AWS.Bucket == a.Bucket) {
+				t.Errorf("cache = %+v", c.Cache)
+			}
 			if c.CI.GitHub != nil && c.CI.GitHub.AppID != int64(toInt(tc.params["GitHubAppId"])) {
 				t.Errorf("appID = %d", c.CI.GitHub.AppID)
 			}
@@ -766,6 +785,28 @@ func rulesPass(tpl template, s *stack) bool {
 	return ok
 }
 
+func TestCacheBucketIsOptional(t *testing.T) {
+	tpl := loadTemplate(t)
+	for name, c := range map[string]struct {
+		params map[string]any
+		want   bool
+	}{
+		"default": {params: map[string]any{"CIProvider": "github"}, want: true},
+		"off":     {params: map[string]any{"CIProvider": "github", "ObjectStorageCache": "false"}},
+		"gitlab":  {params: map[string]any{"CIProvider": "gitlab"}},
+	} {
+		s := newStack(tpl, c.params)
+		for _, r := range []string{"CacheBucket", "CacheBucketPolicy"} {
+			if cond, _ := s.resources[r]["Condition"].(string); cond == "" || s.condition(cond) != c.want {
+				t.Errorf("%s: %s created = %v, want %v", name, r, !c.want, c.want)
+			}
+		}
+		if got := strings.Contains(renderConfig(t, s), "cache: {retentionDays: 10"); got != c.want {
+			t.Errorf("%s: cache configured = %v", name, got)
+		}
+	}
+}
+
 func policyActions(t *testing.T, tpl template) map[string][]string {
 	t.Helper()
 	return roleActions(t, tpl, "ServerRole")
@@ -809,11 +850,19 @@ func TestServerRoleIsLeastPrivilege(t *testing.T) {
 		"WriteSecrets":                 {"secretsmanager:PutSecretValue"},
 		"BlobObjects":                  {"s3:DeleteObject", "s3:GetObject", "s3:PutObject"},
 		"BlobList":                     {"s3:ListBucket"},
-		"Discover":                     {"ec2:DescribeImages", "ec2:DescribeInstanceTypes", "ec2:DescribeInstances", "ec2:DescribeSpotPriceHistory", "pricing:GetProducts"},
+		"CacheObjects":                 {"s3:AbortMultipartUpload", "s3:DeleteObject", "s3:GetObject", "s3:PutObject"},
+		"CacheList":                    {"s3:ListBucket"},
+		"Discover":                     {"ec2:DescribeImages", "ec2:DescribeInstanceTypes", "ec2:DescribeInstances", "ec2:DescribeSnapshots", "ec2:DescribeSpotPriceHistory", "pricing:GetProducts"},
 		"LaunchTaggedOnly":             {"ec2:RunInstances"},
 		"LaunchSupportingResources":    {"ec2:RunInstances"},
 		"TagOnLaunch":                  {"ec2:CreateTags"},
 		"TerminateManagedOnly":         {"ec2:TerminateInstances"},
+		"RestoreManagedSnapshots":      {"ec2:RunInstances"},
+		"SnapshotManagedVolumes":       {"ec2:CreateSnapshot"},
+		"CreateTaggedSnapshots":        {"ec2:CreateSnapshot"},
+		"TagOnSnapshot":                {"ec2:CreateTags"},
+		"DeleteManagedSnapshots":       {"ec2:DeleteSnapshot"},
+		"StopStartManagedOnly":         {"ec2:StartInstances", "ec2:StopInstances"},
 		"PassRunnerRole":               {"iam:PassRole"},
 		"ResolveRunnerImageParameters": {"ssm:GetParameter", "ssm:GetParameters"},
 	}
@@ -827,6 +876,35 @@ func TestServerRoleIsLeastPrivilege(t *testing.T) {
 				t.Errorf("%s uses wildcard action %s", sid, a)
 			}
 		}
+	}
+}
+
+func TestSnapshotStatementsRequireManagedTag(t *testing.T) {
+	want := map[string][2]string{
+		"RestoreManagedSnapshots": {"aws:ResourceTag/spotlane-managed", "true"},
+		"SnapshotManagedVolumes":  {"aws:ResourceTag/spotlane-managed", "true"},
+		"CreateTaggedSnapshots":   {"aws:RequestTag/spotlane-managed", "true"},
+		"TagOnSnapshot":           {"ec2:CreateAction", "CreateSnapshot"},
+		"DeleteManagedSnapshots":  {"aws:ResourceTag/spotlane-managed", "true"},
+	}
+	seen := 0
+	for _, p := range loadTemplate(t).Resources["ServerRole"]["Properties"].(map[string]any)["Policies"].([]any) {
+		for _, st := range p.(map[string]any)["PolicyDocument"].(map[string]any)["Statement"].([]any) {
+			m := st.(map[string]any)
+			sid, _ := m["Sid"].(string)
+			w, ok := want[sid]
+			if !ok {
+				continue
+			}
+			seen++
+			cond, _ := m["Condition"].(map[string]any)
+			if !reflect.DeepEqual(cond, map[string]any{"StringEquals": map[string]any{w[0]: w[1]}}) {
+				t.Errorf("%s condition = %v", m["Sid"], cond)
+			}
+		}
+	}
+	if seen != len(want) {
+		t.Errorf("found %d snapshot statements, want %d", seen, len(want))
 	}
 }
 
@@ -928,5 +1006,35 @@ func TestQueuePoliciesHaveOneResourcePerStatement(t *testing.T) {
 	}
 	if seen != 2 {
 		t.Fatalf("queue policies: %d, want 2", seen)
+	}
+}
+
+func TestConfigRevisionListsEveryServerConfigParameter(t *testing.T) {
+	tpl := loadTemplate(t)
+	raw, err := os.ReadFile("template.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, _ := strings.Cut(string(raw), "\n  ServerConfig:\n")
+	block, _, ok := strings.Cut(rest, "\n  ServerRepository:\n")
+	_, rest, _ = strings.Cut(string(raw), "SPOTLANE_CONFIG_REVISION:")
+	revision, _, found := strings.Cut(rest, "\n  ServerAsyncConfig:")
+	if !ok || !found {
+		t.Fatal("server config or revision not found")
+	}
+	used := block
+	for range 5 {
+		for name, c := range tpl.Conditions {
+			if strings.Contains(used, name) {
+				b, _ := json.Marshal(c)
+				used += string(b)
+			}
+		}
+	}
+	for name := range tpl.Parameters {
+		re := regexp.MustCompile(`\b` + name + `\b`)
+		if re.MatchString(used) && !re.MatchString(revision) {
+			t.Errorf("%s changes server.yaml but not SPOTLANE_CONFIG_REVISION, so warm servers keep the old config", name)
+		}
 	}
 }

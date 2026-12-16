@@ -7,7 +7,7 @@ resource runnerOperator 'Microsoft.Authorization/roleDefinitions@2022-04-01' = {
   name: guid(resourceGroup().id, 'spotlane-runner-operator')
   properties: {
     roleName: 'Spotlane runner operator (${roleNameSuffix})'
-    description: 'Creates, lists and deletes Spotlane runner VMs, NICs and OS disks in this resource group.'
+    description: 'Creates, lists, stops, starts and deletes Spotlane runner VMs, NICs, disks and sticky disk snapshots in this resource group.'
     type: 'CustomRole'
     assignableScopes: [
       resourceGroup().id
@@ -18,9 +18,17 @@ resource runnerOperator 'Microsoft.Authorization/roleDefinitions@2022-04-01' = {
           'Microsoft.Compute/virtualMachines/read'
           'Microsoft.Compute/virtualMachines/write'
           'Microsoft.Compute/virtualMachines/delete'
+          'Microsoft.Compute/virtualMachines/start/action'
+          'Microsoft.Compute/virtualMachines/deallocate/action'
+          'Microsoft.Compute/virtualMachines/instanceView/read'
           'Microsoft.Compute/disks/read'
           'Microsoft.Compute/disks/write'
           'Microsoft.Compute/disks/delete'
+          'Microsoft.Compute/disks/beginGetAccess/action'
+          'Microsoft.Compute/snapshots/read'
+          'Microsoft.Compute/snapshots/write'
+          'Microsoft.Compute/snapshots/delete'
+          'Microsoft.Compute/snapshots/beginGetAccess/action'
           'Microsoft.Network/networkInterfaces/read'
           'Microsoft.Network/networkInterfaces/write'
           'Microsoft.Network/networkInterfaces/delete'

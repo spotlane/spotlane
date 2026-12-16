@@ -299,12 +299,12 @@ history and the spend view.
 | D13 | Cloud Tasks CMEK | Provider 8.12 has no resource for the per-region Cloud Tasks CMEK config; the module grants the Cloud Tasks agent the key role and the README gives the `gcloud tasks cmek-config update` step. Automate later or keep manual | |
 | D14 | Runner network tags | The server sets no network tags, so firewall rules can target only the runner service account. Add a `clouds.gcp.networkTags` server option if landing zones need tag-based rules | Server change. |
 | D15 | Install selector | Two installs (non-prod and prod runner projects, one per Shared VPC host) with GitHub Apps on the same repository would both launch a runner for one `spotlane=` job. Needs a server-side selector (being designed separately). Until then the two Apps must cover disjoint repository sets; the GCP README says so | Server change; not done here. |
-| D16 | Per-job private IP on GCP | `private=true` is parsed in `pkg/labels` but `internal/cloud/gcp` ignores it: `externalIP` is per install. Either honour it per job (no access config) or document it as install-wide | Server change. |
+| D16 | Per-job private IP | Decided: honoured per job on all clouds, never falling back to a public IP. GCP omits the access config and needs `privateRegions` (`runner_nat`, or `runner_private_regions` with Shared VPC); AWS needs `privateSubnets`; Azure VMs never have a public IP | Done. |
 | D11 | CI action pinning | `ci.yml` still uses tags for `actions/checkout`, `actions/setup-go`, `actions/cache`, `hashicorp/setup-packer`; the workflow rule says pin by SHA | Mechanical, separate PR. |
 
 ## 7. Server changes needed
 
-- D12 Shielded VM runner option, D14 network tags and D16 per-job private IP (all in
+- D12 Shielded VM runner option and D14 network tags (both in
   `internal/cloud/gcp/launch.go` of `spotlane-server`); D15 install selector. Nothing else: runner VMs use no SSH keys (OS Login safe), accept a
   subnetwork without a network (Shared VPC), and the server needs no service account key.
 - The parity gaps in section 8.
@@ -321,18 +321,18 @@ per host (non-prod and prod). Read-only check of `spotlane-server` and this repo
 | Concurrency 16 to 40, fan-out 25 | supported | one VM per job; the subnet needs one IP per running VM (`/25` minimum, `/24` comfortable; a `/20` is ample). Check regional CPU and Spot quotas for the peak |
 | x64 72% / arm64 28% (T2A, C4A) | supported | `arch` label; `internal/cloud/gcp/offerings.go` reads the machine type's architecture. Runner images for both arches from `images/` |
 | On-demand per job (about 40%) | supported | `spot=false` label; Spot otherwise |
-| No public IP per job (about 30%) | **gap (D16)** | `private` is parsed but ignored on GCP; `externalIP` is install-wide. Workaround: `runner_external_ip = false` for the whole install, with NAT |
+| No public IP per job (about 30%) | supported | `private=true`, in regions with Cloud NAT: `runner_nat = true` on the module's network, `runner_private_regions` under Shared VPC. Not yet run live |
 | 1 to 4 vCPU, RAM 4/8/16 GB | supported | `cpu`, `ram` labels select the cheapest matching machine type |
 | 8 vCPU with 80 to 200 GB disks | supported | `disk=200` sets the boot disk size per job |
-| Disk type or IOPS per job | **gap** | `diskType` is one value per install (`runner_disk_type`); the `disk=SIZE:TYPE` suffix is ignored and there is no provisioned IOPS or throughput (Hyperdisk) |
+| Disk type or IOPS per job | supported | `disk=SIZE:TYPE:MBPS:IOPS`; IOPS and throughput on `hyperdisk-balanced` only, and only on families that can boot from the type. Not yet run live |
 | Memory-optimized, build-optimized | supported | `family` label (or `runner_families`) picks the machine family |
-| tmpfs | **gap** | appears only in the public config examples and label tests; neither the agent nor the startup script mounts a tmpfs |
-| GPU T4 | **gap** | offerings only see GPUs bundled in the machine type (A2, A3, G2); T4 needs N1 with `guestAccelerators`, which `buildInstance` never sets |
-| Windows Server 2025, 120 GB disks | **gap** | no Windows startup path (`windows-startup-script-ps1`) on GCP and no Windows image build in `images/` |
+| tmpfs | supported on Linux | `extras=tmpfs`: the agent puts the work dir, `/tmp` and Docker data on a tmpfs of half the RAM, and stays on disk with a warning if that fails. Docker on tmpfs is not documented by Docker; verify live |
+| GPU T4 | needs a live test | N1 with `guestAccelerators`, priced from the accelerator SKUs; needs the `ubuntu24-gpu-x64` image and T4 quota |
+| Windows Server 2025, 120 GB disks | needs a live test | `windows-startup-script-ps1`, licence in the price, disks of at least 128 GB |
 | Images: Ubuntu 24 full x64/arm64, Ubuntu 22 | supported | `images/` builds `ubuntu{24,22}-full-{x64,arm64}` |
-| Images: Windows 2025, GPU | **gap** | not built by `images/` |
-| `actions/cache` and Docker `type=gha` to a regional bucket | **gap** | no cache server in the server or agent; jobs fall back to GitHub's cache service |
-| Docker layer reuse through disk snapshots | **gap** | snapshots exist only on AWS; nothing on GCP |
+| Images: Windows 2025, GPU | needs a live build | `windows25-full-x64` and `ubuntu24-gpu-x64`, opt-in in `runner_image_build_images` |
+| `actions/cache` and Docker `type=gha` to a regional bucket | needs a live test | `extras=s3-cache`: a local cache server on the VM and a bucket per cloud; falls back to GitHub's cache. It depends on undocumented runner internals |
+| Docker layer reuse through disk snapshots | needs a live test | `sticky=NAME:SIZE`: a data disk per branch, restored from a snapshot; one snapshot restores to about 6 disks per zone per hour |
 | Per-job `key=value/...` labels | supported | `pkg/labels` |
 | Named pools in an org config file | partly | pools are parsed in `pkg/config`; the GCP installer does not wire `orgConfigPath` (set org config through the API) |
 | Shielded VM (Secure Boot, vTPM, integrity) | **gap (D12)** | image builds run as Shielded VMs with `gcp_shielded_vm`, and the live test fails if the runner image lacks `UEFI_COMPATIBLE`; the server sets no `ShieldedInstanceConfig` on runners |
@@ -342,6 +342,5 @@ per host (non-prod and prod). Read-only check of `spotlane-server` and this repo
 | No external IP + NAT | supported | `runner_nat` on the module's network; host NAT under Shared VPC |
 | Images from a trusted image project | supported | `runner_image_projects` grants `roles/compute.imageUser` |
 
-Server gaps in order of the workload share they block: per-job private IP (about 30% of jobs),
-cache server and snapshots (speed for every job), disk type/IOPS, Shielded VM (blocks all launches
-once `requireShieldedVm` is enforced), Windows, GPU T4, tmpfs, network tags, install selector.
+Server gaps in order of the workload share they block: Shielded VM (blocks all launches
+once `requireShieldedVm` is enforced), network tags, install selector.

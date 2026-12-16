@@ -38,6 +38,11 @@ run "regional_policy" {
   }
 
   assert {
+    condition     = upper(google_storage_bucket.cache[0].location) == upper(var.region)
+    error_message = "the cache bucket must be in region"
+  }
+
+  assert {
     condition     = google_cloud_tasks_queue.messages.location == var.region && google_cloud_scheduler_job.tick.region == var.region
     error_message = "Cloud Tasks and Cloud Scheduler must be in region"
   }
@@ -81,8 +86,22 @@ run "regional_policy" {
   }
 
   assert {
+    condition = (
+      length(setintersection(google_project_iam_custom_role.compute.permissions, ["compute.snapshots.delete", "compute.snapshots.get", "compute.snapshots.useReadOnly"])) == 0 &&
+      length(google_project_iam_member.controller_sticky.condition) == 1 &&
+      strcontains(google_project_iam_member.controller_sticky.condition[0].expression, "/global/snapshots/spotlane-sticky-")
+    )
+    error_message = "reading, restoring and deleting snapshots must be limited to sticky disk snapshots"
+  }
+
+  assert {
     condition     = contains(google_project_iam_custom_role.compute.permissions, "compute.subnetworks.useExternalIp") && contains(google_project_iam_custom_role.compute.permissions, "compute.subnetworks.use")
     error_message = "the module's own subnets need use and useExternalIp"
+  }
+
+  assert {
+    condition     = contains(google_project_iam_custom_role.compute.permissions, "compute.instances.start") && contains(google_project_iam_custom_role.compute.permissions, "compute.instances.stop")
+    error_message = "stopped standbys need instances.start and instances.stop"
   }
 
   assert {
@@ -118,6 +137,59 @@ run "no_external_ip" {
     condition     = yamldecode(output.server_config).clouds.gcp.externalIP == false
     error_message = "server.yaml must turn external IPs off"
   }
+}
+
+run "private_jobs_need_nat" {
+  command = apply
+
+  variables {
+    runner_image_build = false
+  }
+
+  assert {
+    condition     = !contains(keys(yamldecode(output.server_config).clouds.gcp), "privateRegions")
+    error_message = "without NAT no region may accept private=true jobs"
+  }
+}
+
+run "private_jobs_next_to_external_ips" {
+  command = apply
+
+  variables {
+    runner_nat = true
+  }
+
+  assert {
+    condition     = yamldecode(output.server_config).clouds.gcp.externalIP == true && yamldecode(output.server_config).clouds.gcp.privateRegions == ["europe-west3"]
+    error_message = "runner_nat must declare its regions for private=true jobs"
+  }
+}
+
+run "private_jobs_on_shared_vpc" {
+  command = apply
+
+  variables {
+    runner_private_regions = ["europe-west4"]
+    runner_subnetworks = {
+      "europe-west3" = "projects/host-project/regions/europe-west3/subnetworks/ci-runners"
+      "europe-west4" = "projects/host-project/regions/europe-west4/subnetworks/ci-runners"
+    }
+  }
+
+  assert {
+    condition     = yamldecode(output.server_config).clouds.gcp.privateRegions == ["europe-west4"]
+    error_message = "only the declared host NAT regions accept private=true jobs"
+  }
+}
+
+run "private_regions_need_shared_vpc" {
+  command = plan
+
+  variables {
+    runner_private_regions = ["europe-west3"]
+  }
+
+  expect_failures = [terraform_data.options_check]
 }
 
 run "shared_vpc_subnets" {
@@ -268,6 +340,11 @@ run "cmek" {
   assert {
     condition     = google_firestore_database.this.cmek_config[0].kms_key_name == var.kms_key
     error_message = "Firestore must use the key"
+  }
+
+  assert {
+    condition     = google_storage_bucket.cache[0].encryption[0].default_kms_key_name == var.kms_key
+    error_message = "the cache bucket must use the key"
   }
 
   assert {

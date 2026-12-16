@@ -301,6 +301,64 @@ func TestRunnerImageProject(t *testing.T) {
 	}
 }
 
+func TestOptInRunnerImages(t *testing.T) {
+	tpl := loadTemplate(t)
+	base := "ubuntu24-full-x64 ubuntu24-full-arm64"
+	for _, tc := range []struct {
+		name         string
+		params       map[string]any
+		images       string
+		gpu, windows bool
+	}{
+		{"default", nil, base, false, false},
+		{"gpu", map[string]any{"RunnerImageBuildGpu": "true"}, base + " ubuntu24-gpu-x64", true, false},
+		{"windows", map[string]any{"RunnerImageBuildWindows": "true"}, base + " windows25-full-x64", false, true},
+		{"both", map[string]any{"RunnerImageBuildGpu": "true", "RunnerImageBuildWindows": "true"}, base + " ubuntu24-gpu-x64 windows25-full-x64", true, true},
+		{"builds off", map[string]any{"RunnerImageBuildGpu": "true", "RunnerImageBuildWindows": "true", "RunnerImageBuild": "false", "RunnerImageArm64": "ami-0123456789abcdef0"}, base, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := map[string]any{"CIProvider": "github", "GitHubAppId": 1, "RunnerImageBuilderSourceImage": builderImage}
+			for k, v := range tc.params {
+				params[k] = v
+			}
+			s := newStack(tpl, params)
+			if got := buildEnv(s, tpl)["SPOTLANE_IMAGES"]; got != tc.images {
+				t.Errorf("SPOTLANE_IMAGES = %q, want %q", got, tc.images)
+			}
+			var c struct {
+				Images map[string]map[string]string `yaml:"images"`
+			}
+			text := renderConfig(t, s)
+			if err := yaml.Unmarshal([]byte(text), &c); err != nil {
+				t.Fatalf("config: %v\n%s", err, text)
+			}
+			for img, want := range map[string]bool{"ubuntu24-gpu-x64": tc.gpu, "windows25-full-x64": tc.windows} {
+				ref := c.Images[img]["aws"]
+				if (ref == "/spotlane/images/"+img) != want || (ref != "") != want {
+					t.Errorf("config image %s = %q, want configured %v", img, ref, want)
+				}
+			}
+			var conditional any
+			for _, p := range props(tpl, "RunnerImageBuildRole")["Policies"].([]any) {
+				for _, st := range p.(map[string]any)["PolicyDocument"].(map[string]any)["Statement"].([]any) {
+					if _, ok := st.(map[string]any)["Fn::If"]; ok {
+						conditional = s.eval(st)
+					}
+				}
+			}
+			if m, _ := conditional.(map[string]any); (m["Sid"] == "ReadWindowsBuildPassword") != tc.windows {
+				t.Errorf("password statement = %v, want granted %v", conditional, tc.windows)
+			}
+		})
+	}
+	before := newStack(tpl, map[string]any{"RunnerImageBuilderSourceImage": builderImage})
+	after := newStack(tpl, map[string]any{"RunnerImageBuilderSourceImage": builderImage, "RunnerImageBuildGpu": "true"})
+	trigger := props(tpl, "RunnerImageBuildTrigger")
+	if reflect.DeepEqual(before.eval(trigger), after.eval(trigger)) {
+		t.Error("turning on the GPU image must change the trigger so that a build starts")
+	}
+}
+
 func TestRunnerImageParameterPrefixMatchesServer(t *testing.T) {
 	tpl := loadTemplate(t)
 	for _, prefix := range []string{"/spotlane/", "/", "/ci/runners/"} {
@@ -349,6 +407,7 @@ func TestRunnerImageBuildRoleIsLeastPrivilege(t *testing.T) {
 		"TagBuiltImages":            {"ec2:CreateTags"},
 		"ManageTemporaryAccess":     {"ec2:AuthorizeSecurityGroupIngress", "ec2:DeleteKeyPair", "ec2:DeleteSecurityGroup"},
 		"ManageBuildInstance":       {"ec2:CreateImage", "ec2:ModifyInstanceAttribute", "ec2:StopInstances", "ec2:TerminateInstances"},
+		"ReadWindowsBuildPassword":  {"ec2:GetPasswordData"},
 		"CleanupBuildVolumes":       {"ec2:DeleteVolume"},
 		"CreateTaggedImage":         {"ec2:CreateImage"},
 		"ManageBuiltImages":         {"ec2:DeleteSnapshot", "ec2:DeregisterImage", "ec2:ModifyImageAttribute"},
@@ -386,7 +445,7 @@ func TestRunnerImageBuildRoleIsLeastPrivilege(t *testing.T) {
 		}
 	}
 	st := statements(t, tpl, "RunnerImageBuildRole")
-	for _, sid := range []string{"ManageTemporaryAccess", "ManageBuildInstance", "ManageBuiltImages", "TagBuiltImages", "CleanupBuildVolumes"} {
+	for _, sid := range []string{"ManageTemporaryAccess", "ManageBuildInstance", "ReadWindowsBuildPassword", "ManageBuiltImages", "TagBuiltImages", "CleanupBuildVolumes"} {
 		if _, ok := st[sid]["Condition"].(map[string]any)["StringEquals"].(map[string]any)["aws:ResourceTag/spotlane-builder"]; !ok {
 			t.Errorf("%s must require the existing resource tag", sid)
 		}

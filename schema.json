@@ -1,0 +1,276 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/spotlane/spotlane/main/schema.json",
+  "title": "spotlane.yml",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "admins": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "defaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "spot": {
+          "$ref": "#/$defs/spot"
+        },
+        "timeValuePerHour": {
+          "type": "number",
+          "minimum": 0,
+          "description": "What an hour of waiting is worth in USD; higher values favour faster machines."
+        }
+      }
+    },
+    "clouds": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "aws",
+          "gcp",
+          "azure"
+        ]
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "regions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "discount": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Price discount used when comparing clouds."
+          }
+        }
+      }
+    },
+    "images": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/image"
+      }
+    },
+    "runners": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/runner"
+      }
+    },
+    "pools": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/pool"
+      }
+    }
+  },
+  "$defs": {
+    "range": {
+      "description": "An exact value or [min, max].",
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "minItems": 1,
+          "maxItems": 2
+        }
+      ]
+    },
+    "arch": {
+      "type": "string",
+      "enum": [
+        "x64",
+        "amd64",
+        "x86_64",
+        "arm64",
+        "aarch64"
+      ]
+    },
+    "spot": {
+      "description": "preferred falls back to on-demand, required never does, disabled never uses spot.",
+      "enum": [
+        "preferred",
+        "required",
+        "disabled",
+        "true",
+        "false",
+        true,
+        false,
+        "price-capacity-optimized",
+        "lowest-price",
+        "capacity-optimized"
+      ]
+    },
+    "disk": {
+      "description": "Boot disk: a size in GiB, or size:type:<n>mbps:<n>iops. A type restricts the runner to the cloud that has it.",
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "string",
+          "pattern": "^[0-9]+([gG]([iI]?[bB])?)?(:(gp3a?|gp2|io1|io2a?|standard|pd-standard|pd-balanced|pd-ssd|hyperdisk-balanced|premium_lrs|standardssd_lrs|standard_lrs))?(:[0-9]+(mbps|mbs|iops)){0,2}$"
+        }
+      ]
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "arch": {
+          "$ref": "#/$defs/arch"
+        },
+        "os": {
+          "enum": [
+            "linux",
+            "windows"
+          ]
+        },
+        "refs": {
+          "type": "object",
+          "description": "Image reference by cloud or cloud/region.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "runner": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cpu": {
+          "$ref": "#/$defs/range"
+        },
+        "ram": {
+          "$ref": "#/$defs/range"
+        },
+        "arch": {
+          "$ref": "#/$defs/arch"
+        },
+        "gpu": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "gpuModel": {
+          "type": "string"
+        },
+        "family": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "image": {
+          "type": "string",
+          "description": "A built-in image or one defined under images."
+        },
+        "disk": {
+          "$ref": "#/$defs/disk"
+        },
+        "sticky": {
+          "type": "string",
+          "description": "A disk kept between jobs: size or name:size, with optional type, throughput and IOPS. Cannot be combined with the tmpfs extra."
+        },
+        "noRetry": {
+          "type": "boolean",
+          "description": "Do not rerun the CI job when its machine is lost."
+        },
+        "spot": {
+          "$ref": "#/$defs/spot"
+        },
+        "clouds": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "aws",
+              "gcp",
+              "azure"
+            ]
+          }
+        },
+        "private": {
+          "type": "boolean",
+          "description": "Never give the machine a public IP address."
+        },
+        "extras": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "s3-cache",
+              "cache",
+              "tmpfs"
+            ]
+          }
+        },
+        "autoSize": {
+          "type": "boolean",
+          "description": "Accepted, but has no effect; set cpu and ram."
+        }
+      }
+    },
+    "pool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runner"
+      ],
+      "properties": {
+        "runner": {
+          "type": "string"
+        },
+        "predictive": {
+          "const": false
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "schedule": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "cron": {
+                "type": "string"
+              },
+              "hot": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 50
+              },
+              "stopped": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 50
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

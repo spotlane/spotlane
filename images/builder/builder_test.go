@@ -90,6 +90,9 @@ func setup(t *testing.T) (string, string) {
 			t.Fatal(err)
 		}
 	}
+	if err := os.WriteFile(filepath.Join(bins, "spotlane-windows-amd64.exe"), []byte("bin-windows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	return dir, stubs
 }
 
@@ -131,7 +134,7 @@ func TestValidation(t *testing.T) {
 	dir, stubs := setup(t)
 	cases := map[string]map[string]string{
 		"cloud":  {"SPOTLANE_CLOUD": "oci"},
-		"image":  {"SPOTLANE_CLOUD": "gcp", "SPOTLANE_IMAGES": "windows25-full-x64"},
+		"image":  {"SPOTLANE_CLOUD": "gcp", "SPOTLANE_IMAGES": "windows25-full-arm64"},
 		"empty":  {"SPOTLANE_CLOUD": "gcp", "SPOTLANE_IMAGES": " "},
 		"keep":   {"SPOTLANE_CLOUD": "gcp", "SPOTLANE_KEEP": "0"},
 		"prefix": {"SPOTLANE_CLOUD": "aws", "SPOTLANE_AWS_PARAMETER_PREFIX": "spotlane"},
@@ -174,6 +177,42 @@ func TestPackerInvocation(t *testing.T) {
 		}
 		if strings.Contains(c, "ubuntu24-full-arm64.pkrvars.hcl") != strings.Contains(c, "spotlane-linux-arm64") {
 			t.Errorf("arch/binary mismatch: %s", c)
+		}
+	}
+}
+
+func TestGPUAndWindowsInvocation(t *testing.T) {
+	dir, stubs := setup(t)
+	r := execRun(t, dir, stubs, map[string]string{
+		"SPOTLANE_CLOUD":  "aws",
+		"SPOTLANE_IMAGES": "ubuntu24-gpu-x64 windows25-full-x64",
+	})
+	if r.failed {
+		t.Fatalf("run failed:\n%s", r.out)
+	}
+	want := map[string][]string{
+		"ubuntu24-gpu-x64.pkrvars.hcl":   {"-only=spotlane.amazon-ebs.ubuntu", "spotlane-linux-amd64"},
+		"windows25-full-x64.pkrvars.hcl": {"-only=spotlane.amazon-ebs.windows", "spotlane-windows-amd64.exe"},
+	}
+	calls := lines(r.log, "packer ")
+	if len(calls) != len(want) {
+		t.Fatalf("packer calls:\n%s", strings.Join(calls, "\n"))
+	}
+	for vars, parts := range want {
+		for _, c := range calls {
+			if !strings.Contains(c, vars) {
+				continue
+			}
+			for _, p := range parts {
+				if !strings.Contains(c, p) {
+					t.Errorf("%s: missing %q in %s", vars, p, c)
+				}
+			}
+		}
+	}
+	for _, img := range []string{"ubuntu24-gpu-x64", "windows25-full-x64"} {
+		if !strings.Contains(r.log, "--name /spotlane/images/"+img+" ") {
+			t.Errorf("no parameter published for %s:\n%s", img, r.log)
 		}
 	}
 }
