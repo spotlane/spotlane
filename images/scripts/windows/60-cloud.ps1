@@ -19,7 +19,7 @@ config:
   - task: setAdminAccount
     inputs:
       password:
-        type: doNothing
+        type: random
 '@
         [IO.File]::WriteAllText('C:\ProgramData\Amazon\EC2Launch\config\agent-config.yml', $config)
         Invoke-Checked -File $launch -Arguments 'validate'

@@ -3,7 +3,13 @@ Remove-Item -LiteralPath $BuildDir -Recurse -Force
 
 switch ($env:SPOTLANE_CLOUD) {
     'aws' {
-        Invoke-Checked -File 'C:\Program Files\Amazon\EC2Launch\EC2Launch.exe' -Arguments 'sysprep', '--clean'
+        $launch = 'C:\Program Files\Amazon\EC2Launch\EC2Launch.exe'
+        if ($env:SPOTLANE_GENERALIZE -ne 'true') {
+            Invoke-Checked -File $launch -Arguments 'reset', '--clean'
+            if (Test-Path -LiteralPath 'C:\ProgramData\Amazon\EC2Launch\state\.run-once') { throw 'EC2Launch kept its run-once state' }
+            exit 0
+        }
+        Invoke-Checked -File $launch -Arguments 'sysprep', '--clean'
     }
     'gcp' {
         GCESysprep -NoShutdown

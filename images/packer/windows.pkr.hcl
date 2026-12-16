@@ -19,6 +19,12 @@ variable "aws_windows_instance_type" {
   default = "m7i.xlarge"
 }
 
+variable "aws_windows_generalize" {
+  type        = bool
+  default     = false
+  description = "Run sysprep on the AWS image. Each VM then gets its own SID and computer name, and its first boot repeats the specialize and OOBE phases."
+}
+
 variable "gcp_windows_machine_type" {
   type    = string
   default = "e2-standard-4"
@@ -352,6 +358,7 @@ build {
       "${path.root}/../scripts/windows/30-docker.ps1",
       "${path.root}/../scripts/windows/50-ci-runners.ps1",
       "${path.root}/../scripts/windows/60-cloud.ps1",
+      "${path.root}/../scripts/windows/80-servicing.ps1",
     ]
   }
 
@@ -366,7 +373,10 @@ build {
   }
 
   provisioner "powershell" {
-    env        = { SPOTLANE_CLOUD = lookup(local.cloud_by_source, source.type, "") }
+    env = {
+      SPOTLANE_CLOUD      = lookup(local.cloud_by_source, source.type, "")
+      SPOTLANE_GENERALIZE = "${var.aws_windows_generalize}"
+    }
     scripts    = ["${path.root}/../scripts/windows/99-generalize.ps1"]
     skip_clean = true
     timeout    = "45m"
