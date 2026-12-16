@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.2](https://github.com/spotlane/spotlane/compare/v0.4.1...v0.4.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* **server:** keep starting GitHub jobs when the anonymous API limit runs out ([#33](https://github.com/spotlane/spotlane/issues/33)) ([be8d1f1](https://github.com/spotlane/spotlane/commit/be8d1f1e695c40dbcfabfb1cd7892618ae534af2))
+
 ## [0.4.1](https://github.com/spotlane/spotlane/compare/v0.4.0...v0.4.1) (2026-12-16)
 
 
