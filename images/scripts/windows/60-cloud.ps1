@@ -5,7 +5,7 @@ switch ($env:SPOTLANE_CLOUD) {
         $launch = 'C:\Program Files\Amazon\EC2Launch\EC2Launch.exe'
         if (-not (Test-Path -LiteralPath $launch)) { throw 'the base AMI has no EC2Launch v2' }
         $config = @'
-version: 1.1
+version: 1.0
 config:
 - stage: boot
   tasks:

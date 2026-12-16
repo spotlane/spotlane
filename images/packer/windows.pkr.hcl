@@ -362,12 +362,14 @@ build {
   provisioner "powershell" {
     env     = merge(local.windows_env, { SPOTLANE_CLOUD = lookup(local.cloud_by_source, source.type, "") })
     scripts = ["${path.root}/../scripts/windows/90-cleanup.ps1"]
+    timeout = "45m"
   }
 
   provisioner "powershell" {
     env        = { SPOTLANE_CLOUD = lookup(local.cloud_by_source, source.type, "") }
     scripts    = ["${path.root}/../scripts/windows/99-generalize.ps1"]
     skip_clean = true
+    timeout    = "45m"
   }
 
   post-processor "manifest" {

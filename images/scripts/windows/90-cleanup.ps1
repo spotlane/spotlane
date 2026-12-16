@@ -27,7 +27,7 @@ $json = $info | ConvertTo-Json -Depth 4
 [IO.File]::WriteAllText('C:\spotlane\image.json', $json)
 $json
 
-Get-NetFirewallRule -Name 'spotlane-build-winrm' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+if ($env:SPOTLANE_CLOUD -ne 'gcp') { Set-Service -Name WinRM -StartupType Disabled }
 Remove-Item -Path 'C:\Windows\Temp\userdata.ps1', 'C:\Windows\Panther' -Recurse -Force -ErrorAction SilentlyContinue
 Get-ChildItem -LiteralPath $BuildDir | Where-Object { $_.Name -ne 'common.ps1' } | Remove-Item -Recurse -Force
 Invoke-Checked -File 'Dism.exe' -Arguments '/Online', '/Cleanup-Image', '/StartComponentCleanup', '/Quiet' -Allowed 0, 3010
