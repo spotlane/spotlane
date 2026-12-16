@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/spotlane/spotlane/compare/v0.4.0...v0.4.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **server:** leave machines of other installs in the same account alone ([#31](https://github.com/spotlane/spotlane/issues/31)) ([2574ca8](https://github.com/spotlane/spotlane/commit/2574ca8e9e1e5a73a39a7a09117b236620cc304e))
+
 ## [0.4.0](https://github.com/spotlane/spotlane/compare/v0.3.2...v0.4.0) (2026-12-16)
 
 
