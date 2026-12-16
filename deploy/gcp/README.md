@@ -771,6 +771,16 @@ network add `runner_nat = true`: one Cloud Router and NAT gateway per runner reg
 runner subnet only, automatic NAT IPs, dynamic port allocation (64 to 4,096 ports per VM, for
 parallel downloads), error logging. Under Shared VPC the host provides NAT.
 
+### GitHub API limits
+
+Before each GitHub job starts, the control plane needs the latest `actions/runner` release. It reads
+it from the GitHub API at most once an hour per instance. The request uses the GitHub App's
+installation token, so it counts against that installation's limit and not against the
+[anonymous hourly limit](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
+of the egress address, which Cloud Run may share with other customers. If the request fails, the last
+known release is used and the request is retried after 5 minutes. With GitHub Enterprise Server the
+request stays anonymous, because releases are published on `github.com`.
+
 ### Jobs without a public IP (`private=true`)
 
 With `runner_external_ip = false` no runner has an external IP and the label changes nothing. With
