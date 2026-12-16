@@ -1,8 +1,8 @@
 # Windows boot time on AWS
 
-Status: the change below is implemented, and its VM boot is measured: 88 s instead of 235 s from
-launch to user data on an m7i.xlarge. The time from job queued to job started is not measured yet.
-Do not release it before the [live measurement](#live-measurement) is complete.
+Status: implemented and measured. Ten real jobs started a median of 1m44s (m7i.xlarge) and 1m42s
+(t3a.large) after they were queued. The VM boot from launch to user data takes 88 s instead of 235 s
+on an m7i.xlarge.
 
 ## Problem
 
@@ -57,18 +57,32 @@ Twenty more boots, five per column, timed only from the launch call to "Windows 
 console output, gave medians of 232, 67, 253 and 65 s and worst cases of 243, 71, 265 and 66 s.
 
 The last boot of the released image read about 1,430 MiB from the volume, the new image about 600 MiB.
-The released image reaches user data in about four minutes, but its jobs took six to seven, so two to
-three minutes are spent outside the VM boot or differ between the two test setups. Only real jobs can
-show which.
+The released image reaches user data in about four minutes, but its jobs took six to seven. The
+missing two to three minutes did not appear in the [real jobs](#real-jobs) on the new image. Their
+cause is unknown: the earlier jobs ran in another region with another image build.
+
+### Real jobs
+
+Measured on 2026-12-16 in ap-northeast-2 with the new image, a v0.4.1-based control plane on Lambda
+and Spot VMs. Five jobs per type, medians with the range in brackets.
+
+| From job queued to | m7i.xlarge | t3a.large |
+|---|---|---|
+| Agent process started | 1m31s (1m22s to 2m21s) | 1m22s (1m16s to 1m29s) |
+| Job started on GitHub | 1m44s (1m36s to 2m36s) | 1m42s (1m37s to 1m48s) |
+
+From VM launch to agent start the medians are 90 s and 81 s. The slowest job was the first one; its
+VM booted more slowly than the others. The released image did not run real jobs in this setup, so
+compare these numbers with the 6m00s and 7m13s above with care.
 
 ## Options
 
-Costs are us-east-1. "Expected" times are estimates, not measurements.
+Costs are us-east-1. "Expected" times are estimates unless marked as measured.
 
 | Option | Expected queue to bootstrap | Extra cost | Extra setup |
 |---|---|---|---|
 | Today | 6m00s to 7m13s, measured | none | none |
-| **No sysprep** (chosen) | about 2.5 min less than today (measured on the VM boot) | none; about $0.02 less VM time per job on an m7i.xlarge | none |
+| **No sysprep** (chosen) | 1m31s on m7i.xlarge, 1m22s on t3a.large, measured | none; about $0.02 less VM time per job on an m7i.xlarge | none |
 | EC2 Fast Launch | 2m06s to 2m32s at best | $0.02 to $0.05 of snapshot storage per launch, plus one temporary t3 boot per launch | service-linked role, `EC2FastLaunchFullAccess` or a launch template |
 | EBS volume initialization at 300 MiB/s | unknown; a 30 GiB snapshot still takes about 100 s to load | about $0.11 per launch for 30 GiB | none |
 | EBS fast snapshot restore | unknown | $540 per month per snapshot and zone | enable on each new image |
@@ -138,8 +152,8 @@ has no parameter for it, so a stack update can remove it.
 
 ## Live measurement
 
-Creates billed AWS resources: get approval first. Steps 1 to 3 are done; step 5 is open, and step 4
-was skipped to save cost. Use a region without another Spotlane install: servers before v0.4.1 delete
+Done on 2026-12-16, except step 4, which was skipped to save cost. The steps remain for the next
+image change. They create billed AWS resources: get approval first. Use a region without another Spotlane install: servers before v0.4.1 delete
 every VM tagged `spotlane-managed` that they have no record of. Check the vCPU quota first, because
 many regions allow only 5.
 
@@ -159,17 +173,17 @@ many regions allow only 5.
    `boot-report.ps1` as a step, and measure job queued to agent bootstrap as before.
 6. **Clean up:** terminate the VMs, deregister both images, delete their snapshots and the stack.
 
-Accept the change when all of these hold:
+The change was accepted because all of these hold:
 
 | Criterion | Result |
 |---|---|
-| Median from job queued to bootstrap below 3 minutes on m7i.xlarge | open |
+| Median from job queued to bootstrap below 3 minutes on m7i.xlarge | yes: 1m31s |
 | User data runs once per launch, in more than one zone | yes: one run in all seven boots that reported it, in two zones; still one after a restart (one VM) |
 | The image built on an m7i boots on AMD (t3a) | yes, nine of nine |
 | `cscript C:\Windows\System32\slmgr.vbs /xpr` reports an activated Windows | yes, without help, about two minutes after launch (one VM). The released image has a similar delay |
 | `docker run` works | yes (one VM) |
 | The volume has its full 128 GiB | yes |
 
-If user data does not run or activation fails, set `aws_windows_generalize` back to `true` and
-evaluate Fast Launch. Afterwards, replace the expectations in this file with the measured numbers
-and set the control plane's `windowsBootLatency` for AWS to the measured median.
+If a later image fails one of these, set `aws_windows_generalize` back to `true` and evaluate Fast
+Launch. The control plane's default `windowsBootLatency` for AWS is the measured 90 s from launch to
+agent start; raise it for an image built with sysprep.

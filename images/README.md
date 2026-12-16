@@ -271,7 +271,7 @@ Build Tools, SDKs and container base images are not included: they add tens of G
 - AWS: the image skips sysprep, so the first boot has no specialize and OOBE phases. All VMs of one
   image then share a machine SID and computer name and cannot authenticate to each other over
   Windows protocols. See [docs/WINDOWS_BOOT.md](../docs/WINDOWS_BOOT.md) for the reasons, the costs
-  and the planned measurement; `tools/boot-report.ps1` prints the boot phases of a VM.
+  and the measurements; `tools/boot-report.ps1` prints the boot phases of a VM.
 - AWS: EC2Launch sets a random Administrator password on first boot (`setAdminAccount: random`),
   and the SSM Agent is disabled.
 - Azure stores custom data in `C:\AzureData\CustomData.bin` and does not run it
