@@ -259,7 +259,7 @@ Build Tools, SDKs and container base images are not included: they add tens of G
 
 | Cloud | Base image | Connection | Generalized with |
 |---|---|---|---|
-| AWS | owner `amazon`, `Windows_Server-2025-English-Full-Base-*` | WinRM over HTTPS, enabled by user data | `EC2Launch.exe sysprep --clean` (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2launch-v2-settings.html) |
+| AWS | owner `amazon`, `Windows_Server-2025-English-Full-Base-*` | WinRM over HTTPS, enabled by user data | not generalized: `EC2Launch.exe reset --clean`, or `sysprep --clean` with `aws_windows_generalize=true` (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2launch-v2-settings.html) |
 | GCP | `windows-cloud`, family `windows-2025` | WinRM over HTTPS, password reset through the guest agent | `GCESysprep -NoShutdown` (https://docs.cloud.google.com/compute/docs/instances/windows/creating-windows-os-image) |
 | Azure | `MicrosoftWindowsServer:WindowsServer:2025-datacenter-g2` (`azure_windows_sku`) | WinRM over HTTPS, enabled by a custom script | `Sysprep /oobe /generalize /mode:vm` (https://learn.microsoft.com/en-us/azure/virtual-machines/windows/prepare-for-upload-vhd-image) |
 
@@ -268,8 +268,12 @@ Build Tools, SDKs and container base images are not included: they add tens of G
 - `C:\Program Files\Spotlane\spotlane.exe` is the agent, `C:\spotlane\work` the work directory,
   `C:\spotlane\cache\runner` the runner cache and `C:\spotlane\image.json` the image description.
 - Windows Update is off. Updates arrive with the next image build from a newer base image.
-- AWS: EC2Launch does not set an Administrator password (`setAdminAccount: doNothing`), and the
-  SSM Agent is disabled.
+- AWS: the image skips sysprep, so the first boot has no specialize and OOBE phases. All VMs of one
+  image then share a machine SID and computer name and cannot authenticate to each other over
+  Windows protocols. See [docs/WINDOWS_BOOT.md](../docs/WINDOWS_BOOT.md) for the reasons, the costs
+  and the measurements; `tools/boot-report.ps1` prints the boot phases of a VM.
+- AWS: EC2Launch sets a random Administrator password on first boot (`setAdminAccount: random`),
+  and the SSM Agent is disabled.
 - Azure stores custom data in `C:\AzureData\CustomData.bin` and does not run it
   (https://learn.microsoft.com/en-us/azure/virtual-machines/custom-data). The scheduled task
   "Spotlane user data" runs as SYSTEM at startup, waits until setup is complete and the file ends
@@ -455,7 +459,7 @@ without plugins or credentials. A full
 
 Only a live build shows that the base image names resolve, that Packer connects over WinRM, that
 the installers accept their silent options, that the NVIDIA module loads, and that a VM created
-from the generalized image runs its user data. Run one job per cloud and image after the first
+from the Windows image runs its user data. Run one job per cloud and image after the first
 build.
 
 ## Agent integration

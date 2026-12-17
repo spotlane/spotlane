@@ -66,7 +66,7 @@ validate:
 
 lint:
 	shellcheck -x -s bash scripts/*.sh builder/run.sh tools/parse-powershell.sh
-	tools/parse-powershell.sh scripts/windows/*.ps1
+	tools/parse-powershell.sh scripts/windows/*.ps1 tools/boot-report.ps1
 	$(PYTHON) -I -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" tools/manifest2images.py
 
 check: fmt-check validate lint

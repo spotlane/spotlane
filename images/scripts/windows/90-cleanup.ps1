@@ -30,7 +30,6 @@ $json
 if ($env:SPOTLANE_CLOUD -ne 'gcp') { Set-Service -Name WinRM -StartupType Disabled }
 Remove-Item -Path 'C:\Windows\Temp\userdata.ps1', 'C:\Windows\Panther' -Recurse -Force -ErrorAction SilentlyContinue
 Get-ChildItem -LiteralPath $BuildDir | Where-Object { $_.Name -ne 'common.ps1' } | Remove-Item -Recurse -Force
-Invoke-Checked -File 'Dism.exe' -Arguments '/Online', '/Cleanup-Image', '/StartComponentCleanup', '/Quiet' -Allowed 0, 3010
 Get-WinEvent -ListLog * -ErrorAction SilentlyContinue | Where-Object { $_.RecordCount -gt 0 } | ForEach-Object {
     try { [Diagnostics.Eventing.Reader.EventLogSession]::GlobalSession.ClearLog($_.LogName) } catch { Write-Output "kept event log $($_.Exception.Message)" }
 }
