@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/spotlane/spotlane/compare/v0.5.0...v0.5.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **images:** delete the Packer account from GCP Windows images ([#37](https://github.com/spotlane/spotlane/issues/37)) ([af9f7c0](https://github.com/spotlane/spotlane/commit/af9f7c07d41e53f80824444b2b8d896cd1990d3e))
+
 ## [0.5.0](https://github.com/spotlane/spotlane/compare/v0.4.2...v0.5.0) (2026-12-17)
 
 
