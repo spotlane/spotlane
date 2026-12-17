@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/spotlane/spotlane/compare/v0.4.2...v0.5.0) (2026-12-17)
+
+
+### Features
+
+* **images:** skip sysprep on the AWS Windows image ([#35](https://github.com/spotlane/spotlane/issues/35)) ([6e17490](https://github.com/spotlane/spotlane/commit/6e17490de97cf89cd172ae597af780d772c47144))
+
 ## [0.4.2](https://github.com/spotlane/spotlane/compare/v0.4.1...v0.4.2) (2026-12-16)
 
 
