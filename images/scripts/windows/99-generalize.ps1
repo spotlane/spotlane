@@ -13,6 +13,12 @@ switch ($env:SPOTLANE_CLOUD) {
     }
     'gcp' {
         GCESysprep -NoShutdown
+        $user = $env:USERNAME
+        if (-not (Get-LocalUser -Name $user -ErrorAction SilentlyContinue)) { throw "the build does not run as a local account: '$user'" }
+        $setup = "$env:SystemRoot\Setup\Scripts\SetupComplete.cmd"
+        $firstBoot = [IO.File]::ReadAllText($setup)
+        if ($firstBoot -notmatch 'instance_setup\.ps1') { throw "$setup does not start the GCE instance setup" }
+        [IO.File]::WriteAllText($setup, "net user `"$user`" /delete`r`nrd /s /q `"$env:SystemDrive\Users\$user`"`r`n$firstBoot")
     }
     'azure' {
         Enable-ScheduledTask -TaskName 'Spotlane user data' | Out-Null

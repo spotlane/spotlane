@@ -72,3 +72,19 @@ func TestWindowsServicingEndsBeforeLastRestart(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsGCPImageDeletesBuildAccountOnFirstBoot(t *testing.T) {
+	script := readImageFile(t, "scripts/windows/99-generalize.ps1")
+	start, end := strings.Index(script, "'gcp' {"), strings.Index(script, "'azure' {")
+	if start < 0 || end < start {
+		t.Fatal("no gcp section before the azure section")
+	}
+	inOrder(t, script[start:end],
+		"GCESysprep -NoShutdown",
+		"$user = $env:USERNAME",
+		`SetupComplete.cmd"`,
+		`instance_setup\.ps1') { throw`,
+		"net user `\"$user`\" /delete",
+		"$firstBoot\")",
+	)
+}
