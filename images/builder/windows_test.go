@@ -88,3 +88,17 @@ func TestWindowsGCPImageDeletesBuildAccountOnFirstBoot(t *testing.T) {
 		"$firstBoot\")",
 	)
 }
+
+func TestWindowsBuildLiftsWinRMOperationQuotaBeforeUploads(t *testing.T) {
+	hcl := readImageFile(t, "packer/windows.pkr.hcl")
+	start := strings.Index(hcl, "build {")
+	if start < 0 {
+		t.Fatal("no build block")
+	}
+	inOrder(t, hcl[start:],
+		`provisioner "powershell"`,
+		`MaxConcurrentOperationsPerUser -Value 4294967295`,
+		`provisioner "file"`,
+		"source      = var.spotlane_binary",
+	)
+}

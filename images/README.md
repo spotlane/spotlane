@@ -265,6 +265,10 @@ Build Tools, SDKs and container base images are not included: they add tens of G
 
 - The WinRM listener uses a throwaway self-signed certificate, so Packer skips certificate
   validation. Open `tcp:5986` only from the build host.
+- Packer uploads the agent in about 2,000 WinRM operations, and Windows counts finished operations
+  against `MaxConcurrentOperationsPerUser` (1500) for a while. From a host close to the VM, such as
+  the in-account builder, the upload failed with `Couldn't create shell` at about three quarters, so
+  the first step of the build lifts that quota.
 - `C:\Program Files\Spotlane\spotlane.exe` is the agent, `C:\spotlane\work` the work directory,
   `C:\spotlane\cache\runner` the runner cache and `C:\spotlane\image.json` the image description.
 - Windows Update is off. Updates arrive with the next image build from a newer base image.
