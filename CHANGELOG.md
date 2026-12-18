@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.2](https://github.com/spotlane/spotlane/compare/v0.5.1...v0.5.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **images:** lift the WinRM operation quota before uploading the agent ([#39](https://github.com/spotlane/spotlane/issues/39)) ([38af00a](https://github.com/spotlane/spotlane/commit/38af00ad2b18d5a76e2be6e130e2e91cd5b15d10))
+
 ## [0.5.1](https://github.com/spotlane/spotlane/compare/v0.5.0...v0.5.1) (2026-12-17)
 
 
