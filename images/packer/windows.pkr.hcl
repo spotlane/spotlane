@@ -323,6 +323,7 @@ build {
     inline = [
       "$ErrorActionPreference = 'Stop'",
       "New-Item -ItemType Directory -Force -Path '${local.windows_build_dir}' | Out-Null",
+      "Set-Item -Path WSMan:\\localhost\\Service\\MaxConcurrentOperationsPerUser -Value 4294967295 -WarningAction SilentlyContinue",
     ]
   }
 
