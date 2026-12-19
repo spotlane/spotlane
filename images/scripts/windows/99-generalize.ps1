@@ -1,5 +1,6 @@
 . C:\spotlane-build\common.ps1
 Remove-Item -LiteralPath $BuildDir -Recurse -Force
+Unregister-ScheduledTask -TaskName 'Spotlane build profile' -Confirm:$false
 
 switch ($env:SPOTLANE_CLOUD) {
     'aws' {

@@ -89,16 +89,24 @@ func TestWindowsGCPImageDeletesBuildAccountOnFirstBoot(t *testing.T) {
 	)
 }
 
-func TestWindowsBuildLiftsWinRMOperationQuotaBeforeUploads(t *testing.T) {
+func TestWindowsBuildHoldsProfileFromFirstUploadToLastStep(t *testing.T) {
 	hcl := readImageFile(t, "packer/windows.pkr.hcl")
 	start := strings.Index(hcl, "build {")
 	if start < 0 {
 		t.Fatal("no build block")
 	}
 	inOrder(t, hcl[start:],
-		`provisioner "powershell"`,
-		`MaxConcurrentOperationsPerUser -Value 4294967295`,
+		"hold-profile.ps1",
 		`provisioner "file"`,
 		"source      = var.spotlane_binary",
+		`provisioner "windows-restart"`,
+		"99-generalize.ps1",
+	)
+
+	hold := readImageFile(t, "scripts/windows/hold-profile.ps1")
+	inOrder(t, hold, "$name = 'Spotlane build profile'", "-AtStartup", "-LogonType S4U", "Start-ScheduledTask")
+	inOrder(t, readImageFile(t, "scripts/windows/99-generalize.ps1"),
+		"Unregister-ScheduledTask -TaskName 'Spotlane build profile'",
+		"switch ($env:SPOTLANE_CLOUD)",
 	)
 }
