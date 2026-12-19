@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.3](https://github.com/spotlane/spotlane/compare/v0.5.2...v0.5.3) (2026-12-19)
+
+
+### Bug Fixes
+
+* **images:** keep the build profile loaded during the Windows image build ([#41](https://github.com/spotlane/spotlane/issues/41)) ([78aebfc](https://github.com/spotlane/spotlane/commit/78aebfc223a2f09dea4834234362d1be8b6ac315))
+
 ## [0.5.2](https://github.com/spotlane/spotlane/compare/v0.5.1...v0.5.2) (2026-12-18)
 
 
