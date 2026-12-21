@@ -781,6 +781,19 @@ of the egress address, which Cloud Run may share with other customers. If the re
 known release is used and the request is retried after 5 minutes. With GitHub Enterprise Server the
 request stays anonymous, because releases are published on `github.com`.
 
+### Slow VM creation
+
+By default the control plane gives each placement 20 seconds to create a VM. Creating a Windows
+Spot VM can take longer. When the time is up, the control plane looks the VM up by name, for at
+most 30 seconds:
+
+- **Provisioning, staging or running:** the job uses it.
+- **Not found:** the placement is retried.
+- **Any other state, or the lookup fails:** the VM is deleted and the placement is retried.
+
+Older servers left such a VM running and launched a second one for the same job. The first booted,
+could not register, and was reaped by the tick a few minutes later.
+
 ### Jobs without a public IP (`private=true`)
 
 With `runner_external_ip = false` no runner has an external IP and the label changes nothing. With
