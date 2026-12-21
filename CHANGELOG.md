@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.4](https://github.com/spotlane/spotlane/compare/v0.5.3...v0.5.4) (2026-12-21)
+
+
+### Bug Fixes
+
+* **server:** adopt or delete the GCP VM of a launch that outlives its deadline ([#43](https://github.com/spotlane/spotlane/issues/43)) ([bf5151b](https://github.com/spotlane/spotlane/commit/bf5151b3c99635677cd0a26ff97ccff65e6d8aa1))
+
 ## [0.5.3](https://github.com/spotlane/spotlane/compare/v0.5.2...v0.5.3) (2026-12-19)
 
 
