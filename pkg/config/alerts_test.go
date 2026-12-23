@@ -24,14 +24,13 @@ func TestAlerts(t *testing.T) {
 
 func TestAlertsRejected(t *testing.T) {
 	for name, body := range map[string]string{
-		"unknown kind":             "mute: [nope]",
-		"negative budget":          "dailyBudgetUsd: -1",
-		"not a number":             "dailyBudgetUsd: .nan",
-		"infinite":                 "dailyBudgetUsd: .inf",
-		"threshold without budget": "budgetThresholds: [50]",
-		"zero threshold":           "{dailyBudgetUsd: 5, budgetThresholds: [0]}",
-		"unknown report":           "costReport: hourly",
-		"unknown field":            "slack: x",
+		"unknown kind":    "mute: [nope]",
+		"negative budget": "dailyBudgetUsd: -1",
+		"not a number":    "dailyBudgetUsd: .nan",
+		"infinite":        "dailyBudgetUsd: .inf",
+		"zero threshold":  "{dailyBudgetUsd: 5, budgetThresholds: [0]}",
+		"unknown report":  "costReport: hourly",
+		"unknown field":   "slack: x",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if !strings.HasPrefix(body, "{") {
@@ -41,5 +40,13 @@ func TestAlertsRejected(t *testing.T) {
 				t.Fatal("accepted")
 			}
 		})
+	}
+}
+
+func TestBudgetTurnedOffKeepsThresholds(t *testing.T) {
+	for _, budget := range []string{"", "  dailyBudgetUsd: 0\n"} {
+		if _, err := Load(strings.NewReader("version: 1\nalerts:\n" + budget + "  budgetThresholds: [80, 100]\n")); err != nil {
+			t.Errorf("%q: %v", budget, err)
+		}
 	}
 }

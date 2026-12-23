@@ -55,9 +55,6 @@ func (a Alerts) validate() error {
 	if a.DailyBudgetUSD < 0 || math.IsNaN(a.DailyBudgetUSD) || math.IsInf(a.DailyBudgetUSD, 0) {
 		return fmt.Errorf("dailyBudgetUsd must be 0 or more")
 	}
-	if len(a.BudgetThresholds) > 0 && a.DailyBudgetUSD == 0 {
-		return fmt.Errorf("budgetThresholds needs dailyBudgetUsd")
-	}
 	for _, t := range a.BudgetThresholds {
 		if t < 1 || t > maxBudgetPercent {
 			return fmt.Errorf("budgetThresholds: %d is not a percentage between 1 and %d", t, maxBudgetPercent)
