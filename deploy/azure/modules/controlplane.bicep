@@ -35,6 +35,15 @@ param buildkiteWebhookSecret string
 param buildkiteAgentToken string
 @secure()
 param buildkiteApiToken string
+param monitoringConfig object
+@secure()
+param otlpHeaders string
+@secure()
+param alertsSlackWebhookUrl string
+@secure()
+param alertsWebhookSigningSecret string
+@secure()
+param alertsSmtpPassword string
 param keyMode string
 @secure()
 param tokenKey string
@@ -94,6 +103,10 @@ var cacheEnabled = githubEnabled && objectStorageCache
 var gitlabEnabled = !empty(gitlabBaseUrl)
 var oidcEnabled = !empty(oidcIssuer)
 var hasOidcClientSecret = oidcEnabled && oidcConfidentialClient
+var otlpHeadersEnabled = monitoringConfig.?telemetry.otlp.?headersSecret != null
+var alertsSlackEnabled = monitoringConfig.?alerts.?slack != null
+var alertsWebhookEnabled = monitoringConfig.?alerts.?webhook != null
+var alertsSmtpAuthEnabled = monitoringConfig.?alerts.?email.?passwordSecret != null
 
 var secretNames = {
   adminToken: 'auth-2fadmin-2dtoken'
@@ -107,9 +120,22 @@ var ciSecretNames = concat(
   buildkiteEnabled ? ['buildkite-2fwebhook-2dsecret', 'buildkite-2fagent-2dtoken', 'buildkite-2fapi-2dtoken'] : []
 )
 
+var monitoringSecretNames = concat(
+  otlpHeadersEnabled ? ['telemetry-2fotlp-2dheaders'] : [],
+  alertsSlackEnabled ? ['alerts-2fslack-2dwebhook-2durl'] : [],
+  alertsWebhookEnabled ? ['alerts-2fwebhook-2dsigning-2dsecret'] : [],
+  alertsSmtpAuthEnabled ? ['alerts-2fsmtp-2dpassword'] : []
+)
+var providedMonitoringSecretNames = concat(
+  otlpHeadersEnabled && !empty(otlpHeaders) ? ['telemetry-2fotlp-2dheaders'] : [],
+  alertsSlackEnabled && !empty(alertsSlackWebhookUrl) ? ['alerts-2fslack-2dwebhook-2durl'] : [],
+  alertsWebhookEnabled && !empty(alertsWebhookSigningSecret) ? ['alerts-2fwebhook-2dsigning-2dsecret'] : [],
+  alertsSmtpAuthEnabled && !empty(alertsSmtpPassword) ? ['alerts-2fsmtp-2dpassword'] : []
+)
+
 var writableSecretNames = keyMode == 'script'
-  ? concat([secretNames.sessionKeys], ciSecretNames)
-  : (empty(sessionKey) ? [] : [secretNames.sessionKeys])
+  ? concat([secretNames.sessionKeys], ciSecretNames, monitoringSecretNames)
+  : concat(empty(sessionKey) ? [] : [secretNames.sessionKeys], providedMonitoringSecretNames)
 var useRegistry = !empty(registryServer)
 var useCa = !empty(azureCaPem)
 
@@ -366,6 +392,42 @@ resource providedOidcClientSecret 'Microsoft.KeyVault/vaults/secrets@2024-11-01'
   }
 }
 
+resource providedOtlpHeaders 'Microsoft.KeyVault/vaults/secrets@2024-11-01' = if (keyMode == 'provided' && otlpHeadersEnabled && !empty(otlpHeaders)) {
+  parent: vault
+  name: 'telemetry-2fotlp-2dheaders'
+  properties: {
+    value: otlpHeaders
+    contentType: 'text/plain; charset=utf-8'
+  }
+}
+
+resource providedAlertsSlackWebhookUrl 'Microsoft.KeyVault/vaults/secrets@2024-11-01' = if (keyMode == 'provided' && alertsSlackEnabled && !empty(alertsSlackWebhookUrl)) {
+  parent: vault
+  name: 'alerts-2fslack-2dwebhook-2durl'
+  properties: {
+    value: alertsSlackWebhookUrl
+    contentType: 'text/plain; charset=utf-8'
+  }
+}
+
+resource providedAlertsWebhookSigningSecret 'Microsoft.KeyVault/vaults/secrets@2024-11-01' = if (keyMode == 'provided' && alertsWebhookEnabled && !empty(alertsWebhookSigningSecret)) {
+  parent: vault
+  name: 'alerts-2fwebhook-2dsigning-2dsecret'
+  properties: {
+    value: alertsWebhookSigningSecret
+    contentType: 'text/plain; charset=utf-8'
+  }
+}
+
+resource providedAlertsSmtpPassword 'Microsoft.KeyVault/vaults/secrets@2024-11-01' = if (keyMode == 'provided' && alertsSmtpAuthEnabled && !empty(alertsSmtpPassword)) {
+  parent: vault
+  name: 'alerts-2fsmtp-2dpassword'
+  properties: {
+    value: alertsSmtpPassword
+    contentType: 'text/plain; charset=utf-8'
+  }
+}
+
 resource secretWriterRole 'Microsoft.Authorization/roleDefinitions@2022-04-01' = {
   name: guid(resourceGroup().id, 'spotlane-secret-writer')
   properties: {
@@ -407,6 +469,10 @@ resource serverSecretWriter 'Microsoft.Authorization/roleAssignments@2022-04-01'
     dependsOn: [
       bootstrapSecrets
       providedSessionKeys
+      providedOtlpHeaders
+      providedAlertsSlackWebhookUrl
+      providedAlertsWebhookSigningSecret
+      providedAlertsSmtpPassword
     ]
   }
 ]
@@ -574,6 +640,22 @@ resource bootstrapSecrets 'Microsoft.Resources/deploymentScripts@2023-08-01' = i
           name: 'OIDC_CLIENT_SECRET_ENABLED'
           value: hasOidcClientSecret ? 'true' : 'false'
         }
+        {
+          name: 'OTLP_HEADERS_ENABLED'
+          value: otlpHeadersEnabled ? 'true' : 'false'
+        }
+        {
+          name: 'ALERTS_SLACK_WEBHOOK_URL_ENABLED'
+          value: alertsSlackEnabled ? 'true' : 'false'
+        }
+        {
+          name: 'ALERTS_WEBHOOK_SIGNING_SECRET_ENABLED'
+          value: alertsWebhookEnabled ? 'true' : 'false'
+        }
+        {
+          name: 'ALERTS_SMTP_PASSWORD_ENABLED'
+          value: alertsSmtpAuthEnabled ? 'true' : 'false'
+        }
       ],
       filter(
         [
@@ -608,6 +690,22 @@ resource bootstrapSecrets 'Microsoft.Resources/deploymentScripts@2023-08-01' = i
           {
             name: 'OIDC_CLIENT_SECRET'
             secureValue: oidcClientSecret
+          }
+          {
+            name: 'OTLP_HEADERS'
+            secureValue: otlpHeaders
+          }
+          {
+            name: 'ALERTS_SLACK_WEBHOOK_URL'
+            secureValue: alertsSlackWebhookUrl
+          }
+          {
+            name: 'ALERTS_WEBHOOK_SIGNING_SECRET'
+            secureValue: alertsWebhookSigningSecret
+          }
+          {
+            name: 'ALERTS_SMTP_PASSWORD'
+            secureValue: alertsSmtpPassword
           }
         ],
         e => !empty(e.secureValue)
@@ -688,7 +786,7 @@ var cache = cacheEnabled
     }
   : {}
 
-var serverConfig = union(cache, {
+var serverConfig = union(cache, monitoringConfig, {
   controlPlaneURL: url
   platform: {
     kind: 'azure'
@@ -801,6 +899,18 @@ var serverEnv = [
   }
 ]
 
+var appEnv = concat(
+  serverEnv,
+  empty(monitoringConfig)
+    ? []
+    : [
+        {
+          name: 'SPOTLANE_CONFIG_REVISION'
+          value: uniqueString(string(monitoringConfig))
+        }
+      ]
+)
+
 resource app 'Microsoft.App/containerApps@2025-01-01' = {
   name: names.app
   location: location
@@ -830,7 +940,7 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
         {
           name: 'server'
           image: serverImage
-          env: serverEnv
+          env: appEnv
           resources: {
             cpu: json('0.25')
             memory: '0.5Gi'
@@ -897,6 +1007,10 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
     providedAdminToken
     providedSessionKeys
     providedOidcClientSecret
+    providedOtlpHeaders
+    providedAlertsSlackWebhookUrl
+    providedAlertsWebhookSigningSecret
+    providedAlertsSmtpPassword
     serverSecretWriter
   ]
 }

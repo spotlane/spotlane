@@ -98,6 +98,61 @@ param buildkiteAgentToken string = ''
 @description('Optional Buildkite REST API token: read_build_logs to read job logs for failure triage, read_builds and write_builds to rerun jobs whose machine was lost. Empty keeps the stored value.')
 param buildkiteApiToken string = ''
 
+@description('OTLP/HTTP endpoint that receives metrics (base URL, no credentials, query or fragment). Empty sends no metrics.')
+param otlpEndpoint string = ''
+
+@allowed([
+  'cumulative'
+  'delta'
+])
+@description('Metric temporality the OTLP receiver expects.')
+param otlpTemporality string = 'cumulative'
+
+@description('true: the server reads telemetry/otlp-headers for the receiver\'s authentication headers. Needs an https otlpEndpoint.')
+param otlpHeadersEnabled bool = false
+
+@secure()
+@description('Authentication headers of the OTLP receiver (with otlpHeadersEnabled). Empty keeps the stored value (placeholder on first deploy with keyMode=script).')
+param otlpHeaders string = ''
+
+@description('Extra resource attributes on every metric, e.g. {"deployment.environment.name": "prod"}. Needs otlpEndpoint.')
+param otlpResourceAttributes object = {}
+
+@description('Send alerts to a Slack incoming webhook.')
+param alertsSlackEnabled bool = false
+
+@secure()
+@description('Slack incoming webhook URL (with alertsSlackEnabled). Empty keeps the stored value.')
+param alertsSlackWebhookUrl string = ''
+
+@description('https URL that receives alerts as signed POST requests. Stored in plain text in server.yaml, so keep tokens out of it. Empty disables it.')
+param alertsWebhookUrl string = ''
+
+@secure()
+@description('Key that signs alert webhook requests (with alertsWebhookUrl). Empty keeps the stored value.')
+param alertsWebhookSigningSecret string = ''
+
+@description('SMTP host name for alert email, without scheme or port. Empty sends no email.')
+param alertsEmailHost string = ''
+
+@minValue(1)
+@maxValue(65535)
+@description('SMTP port. Azure does not support outbound port 25 from Container Apps.')
+param alertsEmailPort int = 587
+
+@description('Sender address. Required with alertsEmailHost.')
+param alertsEmailFrom string = ''
+
+@description('Recipient addresses. At least one with alertsEmailHost.')
+param alertsEmailTo array = []
+
+@description('SMTP user name. Empty sends without authentication.')
+param alertsEmailUsername string = ''
+
+@secure()
+@description('SMTP password (with alertsEmailUsername). Empty keeps the stored value.')
+param alertsSmtpPassword string = ''
+
 @allowed([
   'script'
   'provided'
@@ -248,6 +303,78 @@ var runnerImageRefs = empty(runnerImageX64Ref) && empty(runnerImageArm64Ref)
       arm64: runnerImageArm64Ref
     }
 
+var otlpIsHttps = startsWith(otlpEndpoint, 'https://')
+var otlpHost = split(replace(replace(otlpEndpoint, 'https://', ''), 'http://', ''), '/')[0]
+var otlpEndpointValid = (otlpIsHttps || startsWith(otlpEndpoint, 'http://')) && !empty(otlpHost) && !contains(otlpHost, '@') && !contains(otlpEndpoint, '?') && !contains(otlpEndpoint, '#') && !contains(otlpEndpoint, ' ')
+var telemetryError = empty(otlpEndpoint)
+  ? (otlpHeadersEnabled || !empty(otlpResourceAttributes) ? 'otlpHeadersEnabled and otlpResourceAttributes need otlpEndpoint.' : '')
+  : !otlpEndpointValid
+      ? 'otlpEndpoint must be an http or https URL without credentials, query or fragment.'
+      : otlpHeadersEnabled && !otlpIsHttps
+          ? 'otlpHeadersEnabled needs an https otlpEndpoint.'
+          : !empty(filter(objectKeys(otlpResourceAttributes), k => empty(trim(k))))
+              ? 'otlpResourceAttributes must not have an empty key.'
+              : ''
+var telemetryConfig = !empty(telemetryError)
+  ? fail(telemetryError)
+  : empty(otlpEndpoint)
+      ? {}
+      : {
+          telemetry: {
+            otlp: union(
+              {
+                endpoint: otlpEndpoint
+                temporality: otlpTemporality
+              },
+              otlpHeadersEnabled ? { headersSecret: 'telemetry/otlp-headers' } : {},
+              empty(otlpResourceAttributes) ? {} : { resourceAttributes: otlpResourceAttributes }
+            )
+          }
+        }
+
+var alertsWebhookHost = split(split(replace(alertsWebhookUrl, 'https://', ''), '/')[0], '?')[0]
+var alertsWebhookValid = startsWith(alertsWebhookUrl, 'https://') && !empty(alertsWebhookHost) && !contains(alertsWebhookHost, '@') && !contains(alertsWebhookUrl, '#') && !contains(alertsWebhookUrl, ' ')
+var alertsEmailHostValid = !contains(alertsEmailHost, ':') && !contains(alertsEmailHost, '/') && !contains(alertsEmailHost, ' ')
+var alertsEmailBadAddresses = filter(
+  concat([alertsEmailFrom], alertsEmailTo),
+  a => !contains(a, '@') || startsWith(a, '@') || endsWith(a, '@') || contains(a, '\n') || contains(a, '\r')
+)
+var alertsError = !empty(alertsWebhookUrl) && !alertsWebhookValid
+  ? 'alertsWebhookUrl must be an https URL without credentials or fragment.'
+  : empty(alertsEmailHost)
+      ? (!empty(alertsEmailFrom) || !empty(alertsEmailTo) || !empty(alertsEmailUsername)
+          ? 'alertsEmailFrom, alertsEmailTo and alertsEmailUsername need alertsEmailHost.'
+          : '')
+      : !alertsEmailHostValid
+          ? 'alertsEmailHost must be a host name without scheme or port.'
+          : empty(alertsEmailTo)
+              ? 'alertsEmailTo needs at least one address.'
+              : !empty(alertsEmailBadAddresses)
+                  ? 'alertsEmailFrom and alertsEmailTo must be email addresses.'
+                  : ''
+var alertsDestinations = union(
+  alertsSlackEnabled ? { slack: { urlSecret: 'alerts/slack-webhook-url' } } : {},
+  empty(alertsWebhookUrl)
+    ? {}
+    : { webhook: { url: alertsWebhookUrl, signingSecret: 'alerts/webhook-signing-secret' } },
+  empty(alertsEmailHost)
+    ? {}
+    : {
+        email: union(
+          {
+            host: alertsEmailHost
+            port: alertsEmailPort
+            from: alertsEmailFrom
+            to: alertsEmailTo
+          },
+          empty(alertsEmailUsername) ? {} : { username: alertsEmailUsername, passwordSecret: 'alerts/smtp-password' }
+        )
+      }
+)
+var alertsConfig = !empty(alertsError)
+  ? fail(alertsError)
+  : empty(alertsDestinations) ? {} : { alerts: alertsDestinations }
+
 resource cpRg 'Microsoft.Resources/resourceGroups@2024-03-01' = {
   name: controlPlaneResourceGroupName
   location: location
@@ -337,6 +464,11 @@ module controlPlane 'modules/controlplane.bicep' = {
     buildkiteWebhookSecret: buildkiteWebhookSecret
     buildkiteAgentToken: buildkiteAgentToken
     buildkiteApiToken: buildkiteApiToken
+    monitoringConfig: union(telemetryConfig, alertsConfig)
+    otlpHeaders: otlpHeaders
+    alertsSlackWebhookUrl: alertsSlackWebhookUrl
+    alertsWebhookSigningSecret: alertsWebhookSigningSecret
+    alertsSmtpPassword: alertsSmtpPassword
     keyMode: keyMode
     tokenKey: tokenKey
     internalKey: internalKey

@@ -118,6 +118,46 @@ locals {
     var.scheduler.default_image == null ? {} : { defaultImage = var.scheduler.default_image },
   )
 
+  has_otlp_headers  = try(var.otlp.headers, false)
+  has_smtp_password = try(var.alerts_email.username, null) != null
+
+  telemetry_cfg = var.otlp == null ? {} : {
+    telemetry = {
+      otlp = merge(
+        {
+          endpoint    = var.otlp.endpoint
+          temporality = var.otlp.temporality
+        },
+        local.has_otlp_headers ? { headersSecret = "telemetry/otlp-headers" } : {},
+        length(var.otlp.resource_attributes) == 0 ? {} : { resourceAttributes = var.otlp.resource_attributes },
+      )
+    }
+  }
+
+  alerts_cfg = merge(
+    var.alerts_slack ? { slack = { urlSecret = "alerts/slack-webhook-url" } } : {},
+    var.alerts_webhook_url == null ? {} : {
+      webhook = {
+        url           = var.alerts_webhook_url
+        signingSecret = "alerts/webhook-signing-secret"
+      }
+    },
+    var.alerts_email == null ? {} : {
+      email = merge(
+        {
+          host = var.alerts_email.host
+          port = var.alerts_email.port
+          from = var.alerts_email.from
+          to   = var.alerts_email.to
+        },
+        local.has_smtp_password ? {
+          username       = var.alerts_email.username
+          passwordSecret = "alerts/smtp-password"
+        } : {},
+      )
+    },
+  )
+
   gcp_cloud_cfg = merge(
     {
       project        = var.project_id
@@ -166,6 +206,8 @@ locals {
     },
     length(local.scheduler_cfg) == 0 ? {} : { scheduler = local.scheduler_cfg },
     local.cache_cfg,
+    local.telemetry_cfg,
+    length(local.alerts_cfg) == 0 ? {} : { alerts = local.alerts_cfg },
   )
 }
 

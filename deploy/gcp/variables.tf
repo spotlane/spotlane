@@ -232,6 +232,149 @@ variable "buildkite_api_token" {
   ephemeral   = true
 }
 
+variable "otlp" {
+  description = "Send metrics to an OpenTelemetry (OTLP/HTTP) receiver. endpoint is its base URL, temporality is cumulative or delta, headers = true creates the secret for its authentication headers. Null sends no metrics."
+  type = object({
+    endpoint            = string
+    temporality         = optional(string, "cumulative")
+    headers             = optional(bool, false)
+    resource_attributes = optional(map(string), {})
+  })
+  default = null
+
+  validation {
+    condition     = var.otlp == null ? true : can(regex("^https?://[^\\s/?#@]+(/[^\\s?#]*)?$", var.otlp.endpoint))
+    error_message = "otlp.endpoint must be an http or https URL without credentials, query or fragment."
+  }
+
+  validation {
+    condition     = var.otlp == null ? true : !var.otlp.headers || startswith(var.otlp.endpoint, "https://")
+    error_message = "otlp.headers needs an https endpoint."
+  }
+
+  validation {
+    condition     = var.otlp == null ? true : contains(["cumulative", "delta"], var.otlp.temporality)
+    error_message = "otlp.temporality must be cumulative or delta."
+  }
+
+  validation {
+    condition     = var.otlp == null ? true : alltrue([for k in keys(var.otlp.resource_attributes) : trimspace(k) != ""])
+    error_message = "otlp.resource_attributes must not have an empty key."
+  }
+}
+
+variable "alerts_slack" {
+  description = "Send alerts to a Slack incoming webhook. Creates the secret for its URL."
+  type        = bool
+  default     = false
+}
+
+variable "alerts_webhook_url" {
+  description = "https URL that receives alerts as signed POST requests. Stored in plain text in server.yaml and state, so keep tokens out of it. Creates the secret for the signing key. Null disables it."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.alerts_webhook_url == null ? true : can(regex("^https://[^\\s/?#@]+([/?][^\\s#]*)?$", var.alerts_webhook_url))
+    error_message = "alerts_webhook_url must be an https URL without credentials or fragment."
+  }
+}
+
+variable "alerts_email" {
+  description = "Send alerts by email over SMTP. username creates the secret for its password; null sends without authentication. Null disables email."
+  type = object({
+    host     = string
+    port     = optional(number, 587)
+    from     = string
+    to       = list(string)
+    username = optional(string)
+  })
+  default = null
+
+  validation {
+    condition     = var.alerts_email == null ? true : can(regex("^[^:/\\s]+$", var.alerts_email.host))
+    error_message = "alerts_email.host must be a host name without scheme or port."
+  }
+
+  validation {
+    condition     = var.alerts_email == null ? true : var.alerts_email.port >= 1 && var.alerts_email.port <= 65535 && floor(var.alerts_email.port) == var.alerts_email.port
+    error_message = "alerts_email.port must be a whole number from 1 to 65535."
+  }
+
+  validation {
+    condition     = var.alerts_email == null ? true : length(var.alerts_email.to) > 0
+    error_message = "alerts_email.to needs at least one address."
+  }
+
+  validation {
+    condition = var.alerts_email == null ? true : alltrue([for a in concat([var.alerts_email.from], var.alerts_email.to) :
+      can(regex("^([A-Za-z0-9_%+'-]+([.][A-Za-z0-9_%+'-]+)*@[A-Za-z0-9-]+([.][A-Za-z0-9-]+)*|[A-Za-z0-9_-]+( [A-Za-z0-9_-]+)* <[A-Za-z0-9_%+'-]+([.][A-Za-z0-9_%+'-]+)*@[A-Za-z0-9-]+([.][A-Za-z0-9-]+)*>)$", a))
+    ])
+    error_message = "alerts_email.from and alerts_email.to must be addresses such as ci@example.com or Spotlane <ci@example.com>."
+  }
+
+  validation {
+    condition     = var.alerts_email == null ? true : var.alerts_email.username == null ? true : trimspace(var.alerts_email.username) != ""
+    error_message = "alerts_email.username must not be empty; leave it null to send without authentication."
+  }
+}
+
+variable "otlp_headers_version" {
+  description = "Set to 1 (and increment to rotate) to write otlp_headers. 0 leaves the secret empty for you to fill from the dashboard or with gcloud."
+  type        = number
+  default     = 0
+}
+
+variable "otlp_headers" {
+  description = "Authentication headers of the OTLP metrics receiver, used with otlp.headers. Write-only: never stored in state."
+  type        = string
+  default     = null
+  sensitive   = true
+  ephemeral   = true
+}
+
+variable "alerts_slack_webhook_url_version" {
+  description = "Set to 1 (and increment to rotate) to write alerts_slack_webhook_url. 0 leaves the secret empty for you to fill from the dashboard or with gcloud."
+  type        = number
+  default     = 0
+}
+
+variable "alerts_slack_webhook_url" {
+  description = "Slack incoming webhook URL for alerts, used with alerts_slack. Write-only: never stored in state."
+  type        = string
+  default     = null
+  sensitive   = true
+  ephemeral   = true
+}
+
+variable "alerts_webhook_signing_secret_version" {
+  description = "Set to 1 (and increment to rotate) to write alerts_webhook_signing_secret. 0 leaves the secret empty for you to fill from the dashboard or with gcloud."
+  type        = number
+  default     = 0
+}
+
+variable "alerts_webhook_signing_secret" {
+  description = "Key that signs alert webhook requests, used with alerts_webhook_url. Write-only: never stored in state."
+  type        = string
+  default     = null
+  sensitive   = true
+  ephemeral   = true
+}
+
+variable "alerts_smtp_password_version" {
+  description = "Set to 1 (and increment to rotate) to write alerts_smtp_password. 0 leaves the secret empty for you to fill from the dashboard or with gcloud."
+  type        = number
+  default     = 0
+}
+
+variable "alerts_smtp_password" {
+  description = "SMTP password for alert email, used with alerts_email.username. Write-only: never stored in state."
+  type        = string
+  default     = null
+  sensitive   = true
+  ephemeral   = true
+}
+
 variable "keys_version" {
   description = "Increment to rotate token-key and internal-key. Rotating invalidates in-flight one-job tokens and queued messages."
   type        = number

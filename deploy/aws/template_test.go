@@ -465,6 +465,8 @@ type serverConfig struct {
 			Region string `yaml:"region"`
 		} `yaml:"aws"`
 	} `yaml:"cache"`
+	Telemetry *telemetryConfig `yaml:"telemetry"`
+	Alerts    *alertsConfig    `yaml:"alerts"`
 }
 
 type authConfig struct {
@@ -582,6 +584,15 @@ var configCases = []struct {
 		imageRefs: map[string]string{"ubuntu24-full-arm64": "/ci/runners/images/ubuntu24-full-arm64", "ubuntu24-full-x64": "ami-0fedcba9876543210"},
 		ci:        "github",
 		ciSecrets: []string{"GitHubPrivateKeySecret", "GitHubWebhookSecret"},
+		auth:      adminOnlyAuth,
+	},
+	{
+		name:      "gitlab-telemetry-alerts",
+		params:    withParams(observabilityParams, map[string]any{"CIProvider": "gitlab", "GitLabBaseUrl": "https://gitlab.example.com", "ExistingSubnetMap": "eu-west-1a=subnet-0aaa", "RunnerImageArm64": "ami-0123456789abcdef0", "RunnerImageBuild": "false"}),
+		subnets:   map[string]string{"eu-west-1a": "subnet-0aaa"},
+		images:    []string{"ubuntu24-full-arm64"},
+		ci:        "gitlab",
+		ciSecrets: append([]string{"GitLabApiTokenSecret", "GitLabWebhookSecret"}, observabilitySecrets...),
 		auth:      adminOnlyAuth,
 	},
 }
@@ -704,6 +715,11 @@ func TestSecretNamesMatchServer(t *testing.T) {
 		"AdminTokenSecret":          "auth/admin-token",
 		"SessionKeysSecret":         "auth/session-keys",
 		"OidcClientSecret":          "auth/oidc-client-secret",
+
+		"OtlpHeadersSecret":           "telemetry/otlp-headers",
+		"AlertsSlackWebhookUrlSecret": "alerts/slack-webhook-url",
+		"AlertsWebhookSigningSecret":  "alerts/webhook-signing-secret",
+		"AlertsSmtpPasswordSecret":    "alerts/smtp-password",
 	}
 	generatedSecrets := map[string]bool{"TokenKeySecret": true, "InternalKeySecret": true, "AdminTokenSecret": true, "SessionKeysSecret": true}
 	for res, name := range want {

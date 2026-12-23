@@ -79,4 +79,20 @@ if [[ "${BUILDKITE_ENABLED:-false}" == "true" ]]; then
   ensure_value buildkite-2fapi-2dtoken "${BUILDKITE_API_TOKEN:-}"
 fi
 
+if [[ "${OTLP_HEADERS_ENABLED:-false}" == "true" ]]; then
+  ensure_value telemetry-2fotlp-2dheaders "${OTLP_HEADERS:-}"
+fi
+
+if [[ "${ALERTS_SLACK_WEBHOOK_URL_ENABLED:-false}" == "true" ]]; then
+  ensure_value alerts-2fslack-2dwebhook-2durl "${ALERTS_SLACK_WEBHOOK_URL:-}"
+fi
+
+if [[ "${ALERTS_WEBHOOK_SIGNING_SECRET_ENABLED:-false}" == "true" ]]; then
+  ensure_value alerts-2fwebhook-2dsigning-2dsecret "${ALERTS_WEBHOOK_SIGNING_SECRET:-}"
+fi
+
+if [[ "${ALERTS_SMTP_PASSWORD_ENABLED:-false}" == "true" ]]; then
+  ensure_value alerts-2fsmtp-2dpassword "${ALERTS_SMTP_PASSWORD:-}"
+fi
+
 echo '{}' >"$AZ_SCRIPTS_OUTPUT_PATH"

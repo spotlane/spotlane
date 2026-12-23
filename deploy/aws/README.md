@@ -26,7 +26,7 @@ agent on VM ─▶ Function URL ─┘        ▲   ▲                  │
 | `AWS::Scheduler::Schedule` | `rate(1 minute)`, flexible window off, no retries (the next tick follows anyway). |
 | `AWS::S3::Bucket` | Private (public access block, bucket-owner-enforced), SSE-S3, TLS-only policy, lifecycle: `telemetry/` 30 days, `bootstrap/` 7 days. Retained on delete. |
 | `AWS::S3::Bucket` (cache) | Same settings. Lifecycle: `cache/` after `CacheRetentionDays`, unfinished multipart uploads after 1 day. Retained on delete. |
-| `AWS::SecretsManager::Secret` | `token-key`, `internal-key`, `auth/admin-token` and `auth/session-keys` generated at deploy time (64 letters and digits). Empty placeholders for the CI provider's secrets and, for a confidential OIDC client, `auth/oidc-client-secret`. |
+| `AWS::SecretsManager::Secret` | `token-key`, `internal-key`, `auth/admin-token` and `auth/session-keys` generated at deploy time (64 letters and digits). Empty placeholders for the CI provider's secrets and, for a confidential OIDC client, `auth/oidc-client-secret`; also for [metrics and alerts](#metrics-and-alerts) that need one. |
 | `AWS::SSM::Parameter` | `/<stack>/server.yaml`, the server config (no secrets in it). |
 | VPC (optional) | When `ExistingSubnetMap` is empty: one VPC, 2 or 3 public subnets (one per AZ, public IPv4 on launch), an internet gateway, an egress-only security group. With `CreatePrivateSubnets=true` also one private subnet per AZ, a route table, one NAT gateway and its Elastic IP. |
 | IAM | Lambda execution role (least privilege, below), runner role + instance profile with no permissions, scheduler role (`lambda:InvokeFunction` on the function only), image copy roles (CodeBuild push to the stack's repositories only; custom resource runs that one build project and starts the runner image build), runner image build role (EC2 actions limited to resources tagged `spotlane-builder=installer`, SSM writes under the image path) and its scheduler role. |
@@ -120,6 +120,15 @@ With the template from `main`, add
 | `OidcClientId` | empty | Client ID registered at the provider. Required with `OidcIssuer`. |
 | `OidcConfidentialClient` | `false` | `true` creates `<stack>/auth/oidc-client-secret` and sets `clientSecretName`; `false` is a public client (PKCE only). |
 | `OidcAllowedEmails` / `OidcAllowedDomains` / `OidcAllowedGroups` | empty | Comma-separated allow lists, no spaces around commas. With `OidcIssuer`, at least one is required (a template rule rejects the stack otherwise). A user must match every list category that is set: verified email in the emails or exact domain list, and a value of the `groups` claim in the groups list. |
+| `OtlpEndpoint` | empty | `https` base URL of an OTLP/HTTP metrics receiver. Empty sends no metrics. See [Metrics and alerts](#metrics-and-alerts). |
+| `OtlpTemporality` | `cumulative` | `cumulative` or `delta`, whichever the receiver expects. |
+| `OtlpHeaders` | `false` | `true` creates `<stack>/telemetry/otlp-headers` for the receiver's authentication headers. Needs `OtlpEndpoint`. |
+| `OtlpResourceAttributes` | empty | Extra resource attributes, `key=value` pairs separated by commas, for example `deployment.environment.name=prod,team=ci`. Needs `OtlpEndpoint`. |
+| `AlertsSlack` | `false` | `true` sends alerts to Slack and creates `<stack>/alerts/slack-webhook-url`. |
+| `AlertsWebhookUrl` | empty | `https` URL that receives alerts as signed POST requests; creates `<stack>/alerts/webhook-signing-secret`. |
+| `AlertsEmailHost` / `AlertsEmailPort` | empty / 587 | SMTP server for alert email. Empty host sends none. |
+| `AlertsEmailFrom` / `AlertsEmailTo` | empty | Sender, and comma-separated recipients without spaces. Both required with `AlertsEmailHost`. |
+| `AlertsEmailUsername` | empty | SMTP user name; creates `<stack>/alerts/smtp-password`. Empty sends without authentication. |
 
 Runner VMs run only in the stack's Region (`clouds.aws.regions` = stack Region). More Regions need a
 network per Region and are not covered by this template yet.
@@ -313,6 +322,64 @@ auth:
 4. Set the CI webhook URL to the `WebhookURL` output (`https://<id>.lambda-url.<region>.on.aws/webhooks/<provider>`).
 5. Optional: attach policies to `RunnerRoleArn` if jobs need AWS access (it has none).
 
+## Metrics and alerts
+
+Both are off by default, and then `server.yaml` has no `telemetry` or `alerts` section. A server
+older than these settings refuses the sections at start, so upgrade the server image before (or
+together with) turning them on. Alert rules (daily budget, muted alerts, cost reports) are not
+installer settings: set them under `alerts:` in the organization's `spotlane.yml`.
+
+```sh
+aws cloudformation deploy --stack-name spotlane --template-file deploy/aws/template.yaml \
+  --s3-bucket <artifact bucket> --capabilities CAPABILITY_IAM \
+  --parameter-overrides OtlpEndpoint=https://otlp.example.com OtlpHeaders=true AlertsSlack=true
+```
+
+or set the same parameters in the console with "Update stack". Each feature that needs a secret
+creates an empty one under `<stack>/`, which the control plane role can read and write:
+
+| Secret | Value | While unset |
+|---|---|---|
+| `telemetry/otlp-headers` | one `Name=Value` header per line, or separated by commas. A comma or a percent sign inside a value must be percent-encoded (`%2C`, `%25`) | exports go out without headers |
+| `alerts/slack-webhook-url` | the [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) URL (`https://hooks.slack.com/…` or `https://hooks.slack-gov.com/…`) | Slack alerts fail |
+| `alerts/webhook-signing-secret` | any random string, for example `openssl rand -hex 32`. `X-Spotlane-Alert-Signature` is then `v1=` and the hex HMAC-SHA256 of `<X-Spotlane-Alert-Timestamp>.<body>` | requests are sent unsigned |
+| `alerts/smtp-password` | the SMTP password | email alerts fail |
+
+Enter the values on the dashboard's Settings page, signed in with the admin token, or with the CLI:
+
+```sh
+aws secretsmanager put-secret-value --secret-id spotlane/telemetry/otlp-headers --secret-string 'api-key=<key>'
+aws secretsmanager put-secret-value --secret-id spotlane/alerts/slack-webhook-url --secret-string '<webhook URL>'
+```
+
+No redeploy is needed: alert secrets are read for every message, headers are cached for up to 5
+minutes.
+
+**Backends.** Metrics go out once a minute with the tick as OTLP over HTTP (protobuf, gzip) to
+`<endpoint>/v1/metrics`; an endpoint that already ends in `/v1/metrics` is used as is.
+
+| Backend | Endpoint | Temporality | Headers secret |
+|---|---|---|---|
+| [Grafana Cloud](https://grafana.com/docs/grafana-cloud/send-data/otlp/send-data-otlp/) | `https://otlp-gateway-<region>.grafana.net/otlp` | `cumulative` | `Authorization=Basic <base64 of instance-id:token>` |
+| [Datadog](https://docs.datadoghq.com/opentelemetry/setup/otlp_ingest/metrics/) | `https://otlp.datadoghq.com` (use your site's host) | `delta` | `dd-api-key=<API key>` |
+
+Datadog accepts only delta sums and histograms: it answers a cumulative export with success and
+drops those metrics. Use `delta` for any backend with that rule, `cumulative` for
+Prometheus-style ones.
+
+**Network.** The function runs outside any VPC and so
+[has internet access](https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc-internet.html)
+whichever network parameters the runners use. It must reach the OTLP
+endpoint, `hooks.slack.com`, the alert webhook's host (all HTTPS) and the SMTP host on its port.
+Email always uses TLS: implicit on port 465, STARTTLS (required) on any other port.
+[AWS blocks port 25](https://repost.aws/knowledge-center/ec2-port-25-throttle) from Lambda by
+default; use 587 or 465.
+
+**Limits.** `OtlpEndpoint` must be `https` here (the server also accepts `http` without headers, but
+template rules cannot compare the two). The length limits of these parameters keep `server.yaml`
+under the 4 KB of a Standard SSM parameter. `AlertsWebhookUrl` is stored in plain text in that
+parameter, so do not put a token in it. Turning a feature off removes its secret from the stack.
+
 ## How queue and tick events reach the server
 
 ### What Lambda Web Adapter does (resolved from its source, v1.1.0)
@@ -388,8 +455,8 @@ The template is written against these changes; none of them is in `spotlane-serv
 
 The config contains the Function URL, and the Function URL is created from the function, so the
 config cannot be an environment variable of that function (circular dependency). It is an SSM
-`String` parameter (Standard tier: free, 4 KB; the rendered config is ~1 KB and a test enforces
-the limit). Change `cmd/spotlane-server/main.go`:
+`String` parameter (Standard tier: free, 4 KB; the rendered config is ~1 KB, about 4 KB with every metrics and alert setting at its
+maximum length, and a test enforces the limit). Change `cmd/spotlane-server/main.go`:
 
 - If `SPOTLANE_SERVER_CONFIG_SSM_PARAMETER` is set, call `ssm:GetParameter` with that name (region
   from `AWS_REGION`, credentials from the default chain) and pass `Parameter.Value` to
@@ -461,8 +528,8 @@ allow letters, digits, `-`, `_`, `.`
 
 ### 5. Smaller items
 
-- Secret names `github/webhook-secret`, `gitlab/webhook-secret` and `buildkite/webhook-secret`
-  end with a hyphen followed by six characters (`-secret`), which the Secrets Manager docs say not
+- Secret names `github/webhook-secret`, `gitlab/webhook-secret`, `buildkite/webhook-secret` and
+  `alerts/webhook-signing-secret` end with a hyphen followed by six characters (`-secret`), which the Secrets Manager docs say not
   to do because of partial-ARN ambiguity
   ([CreateSecret Name](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_CreateSecret.html)).
   Lookups by full name are expected to work, but renaming (e.g. `webhook-token`) removes the risk.
@@ -483,7 +550,7 @@ list.
 | Enqueue | `sqs:SendMessage` | queue | `Queue.Enqueue` |
 | ConsumeQueue | `sqs:ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes` | queue | event source mapping (Lambda polls with the function role) |
 | Secrets | `secretsmanager:GetSecretValue` | `secret:<stack>/*` | `Secrets.Get` |
-| WriteSecrets | `secretsmanager:PutSecretValue` | the ARNs of `auth/session-keys` and the enabled CI provider's two secrets | `Secrets.Put`: session-key rotation, setup wizard `POST /api/v1/setup/secrets` |
+| WriteSecrets | `secretsmanager:PutSecretValue` | the ARNs of `auth/session-keys` and the enabled CI provider's, metrics and alert secrets | `Secrets.Put`: session-key rotation, setup wizard and Settings page `POST /api/v1/setup/secrets` |
 | BlobObjects / BlobList | `s3:GetObject`, `PutObject`, `DeleteObject` / `s3:ListBucket` | bucket objects / bucket | `Blobs` (`ListBucket` makes a missing key a 404 instead of 403) |
 | CacheObjects / CacheList | `s3:GetObject`, `PutObject`, `DeleteObject`, `AbortMultipartUpload` / `s3:ListBucket` | `cache/*` in the cache bucket / cache bucket | `CacheBucket`, with `ObjectStorageCache=true` only. Runner VMs get presigned URLs, no role |
 | Discover | `ec2:DescribeInstanceTypes`, `DescribeSpotPriceHistory`, `DescribeImages`, `DescribeInstances`, `DescribeSnapshots`, `pricing:GetProducts` | `*` (these actions have no resource-level permissions) | offerings, root device, `ListManaged` |
@@ -589,6 +656,8 @@ Authentication adds 2 secrets ($0.80 / month), 3 with a confidential OIDC client
 secrets are read lazily: the admin token at most once a minute and session keys every 5 minutes per
 warm instance, only while UI or API requests arrive; that is a few cents at $0.05 per 10,000 calls.
 
+Each metrics or alert secret adds $0.40 / month, and the headers are read about every 5 minutes.
+
 **Per upgrade** (new `ServerSourceImage`): one CodeBuild run of about 1 to 2 minutes (provisioning,
 crane download, copy) ≈ $0.01, free within the 100 monthly free build minutes, plus a few seconds of
 the 128 MB custom resource function. Re-deploying the same image runs no build.
@@ -686,7 +755,7 @@ either, it fails with a message that names this setting. It never falls back to 
   use. Stacks with `ExistingSubnetMap` must add `RunnerImageBuildSubnetId` (a public subnet) or set
   `RunnerImageBuild=false`; a template rule rejects the update otherwise. To move to the built
   images, clear `RunnerImageArm64`/`RunnerImageX64` after the first build succeeded.
-- Config-only changes (images, CI app ID, subnets, `Oidc*` parameters) rewrite the SSM parameter and change
+- Config-only changes (images, CI app ID, subnets, `Oidc*`, `Otlp*` and `Alerts*` parameters) rewrite the SSM parameter and change
   `SPOTLANE_CONFIG_REVISION`, which makes Lambda start fresh execution environments.
 
 ## Several installs in one account
@@ -777,6 +846,9 @@ deploy/aws/scripts/check-against-server.sh
   decodes with unknown fields rejected and stays under 4 KB; secret names match the server's; the
   IAM action list; `WriteSecrets` names exactly session keys plus the enabled provider's secrets;
   the OIDC template rules; the session-key generator yields base64 of at least 32 bytes; the tick payload is a pass-through event; queue settings.
+- `observability_test.go` checks that metrics and alerts are absent by default, the exact config and
+  secrets of each feature, the rules and parameter patterns, and that the longest accepted values
+  still fit the SSM parameter and Lambda's 4 KB of environment variables.
 - `image_copy_test.go` checks the image source rule and parameter patterns, that copy mode creates
   the repository, build and custom resource and points the function at `<repository>@<copied digest>`
   while override mode creates none of them, the repository settings, the pinned and
@@ -800,6 +872,9 @@ deploy/aws/scripts/check-against-server.sh
 
 - Lambda Web Adapter: https://github.com/awslabs/aws-lambda-web-adapter (v1.1.0, `src/lib.rs`)
 - lambda_http pass-through: https://github.com/awslabs/aws-lambda-rust-runtime/tree/main/lambda-http/src
+- Lambda environment variable limit: https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html
+- Lambda internet access: https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc-internet.html
+- SSM parameter tiers: https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html
 - Function URL auth: https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html
 - Container images for Lambda: https://docs.aws.amazon.com/lambda/latest/dg/images-create.html
 - ECR pull through cache (no Lambda support): https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html
