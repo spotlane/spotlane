@@ -255,10 +255,10 @@ URL-encoded raw URL of `azuredeploy.json`.
 | `oidcAllowedEmails`, `oidcAllowedDomains`, `oidcAllowedGroups` | `[]` | At least one with OIDC; a user must match every category that is set |
 | `otlpEndpoint`, `otlpTemporality` | empty, `cumulative` | OTLP/HTTP metrics receiver, and `cumulative` or `delta`. Empty sends no metrics. See [Metrics and alerts](#metrics-and-alerts) |
 | `otlpHeadersEnabled`, `otlpHeaders` | false, empty | Authentication headers of the receiver (needs `https`). Secure value; empty keeps the stored value |
-| `otlpResourceAttributes` | `{}` | Extra resource attributes on every metric |
+| `otlpResourceAttributes` | `{}` | Extra resource attributes on every metric; values must be strings |
 | `alertsSlackEnabled`, `alertsSlackWebhookUrl` | false, empty | Slack alerts. Secure URL; empty keeps the stored value |
 | `alertsWebhookUrl`, `alertsWebhookSigningSecret` | empty | `https` URL that receives signed alerts. Secure signing secret; empty keeps the stored value |
-| `alertsEmailHost`, `alertsEmailPort`, `alertsEmailFrom`, `alertsEmailTo` | empty, 587, empty, `[]` | Alert email; a host needs a sender and at least one recipient |
+| `alertsEmailHost`, `alertsEmailPort`, `alertsEmailFrom`, `alertsEmailTo` | empty, 587, empty, `[]` | Alert email; a host needs a sender and at least one recipient. Each address is `ci@example.com` or `Spotlane <ci@example.com>`, one per entry; the name may hold only letters, digits, `-`, `_` and single spaces |
 | `alertsEmailUsername`, `alertsSmtpPassword` | empty | SMTP sign-in; empty user name sends without authentication. Secure password; empty keeps the stored value |
 | `defaultOrg` | `default` | `scheduler.defaultOrg` |
 | `githubAppId`, `githubClientId` | 0, empty | 0 disables GitHub |
@@ -353,7 +353,13 @@ Email always uses TLS: implicit on port 465, STARTTLS (required) on any other po
 use 587 or 465.
 
 `alertsWebhookUrl` is stored in plain text in the `server.yaml` secret and in the deployment's
-parameters, so do not put a token in it. Metrics need `enableTickJob=true`.
+parameters, so do not put a token in it. Metrics need `enableTickJob=true`. URLs need a host name or
+an IPv4 address; IPv6 literals are rejected.
+
+**Turning a feature off keeps its secret.** The deployment is
+[incremental](https://learn.microsoft.com/azure/azure-resource-manager/templates/deployment-modes), so
+the Key Vault secret and its value stay, and turning the feature on again uses them. Delete the
+secret from the vault yourself if the value should be gone.
 
 ## Runner images
 

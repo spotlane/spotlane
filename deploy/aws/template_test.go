@@ -682,8 +682,8 @@ func TestServerConfigRenders(t *testing.T) {
 			if !hasClientSecret || s.condition(s.resources["OidcClientSecret"]["Condition"].(string)) != (tc.auth.ClientSecretName != "") {
 				t.Errorf("OidcClientSecret created without clientSecretName in the config, or the reverse")
 			}
-			if len(text) > 4096 {
-				t.Errorf("config is %d bytes, over the 4 KB Standard parameter limit", len(text))
+			if len(text) > freeParameterBytes {
+				t.Errorf("config is %d bytes, over the 4 KB of a free standard parameter", len(text))
 			}
 			for _, name := range tc.ciSecrets {
 				if cond, _ := s.resources[name]["Condition"].(string); cond == "" || !s.condition(cond) {

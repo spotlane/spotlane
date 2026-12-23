@@ -421,3 +421,80 @@ run "alerts_email_empty_username_rejected" {
 
   expect_failures = [var.alerts_email]
 }
+
+run "otlp_endpoint_with_non_numeric_port_rejected" {
+  command = plan
+
+  variables {
+    otlp = {
+      endpoint = "https://c.example.com:port"
+    }
+  }
+
+  expect_failures = [var.otlp]
+}
+
+run "alerts_webhook_with_non_numeric_port_rejected" {
+  command = plan
+
+  variables {
+    alerts_webhook_url = "https://c.example.com:port"
+  }
+
+  expect_failures = [var.alerts_webhook_url]
+}
+
+run "otlp_endpoint_with_invalid_percent_escape_rejected" {
+  command = plan
+
+  variables {
+    otlp = {
+      endpoint = "https://c.example.com/a%zz"
+    }
+  }
+
+  expect_failures = [var.otlp]
+}
+
+run "alerts_webhook_with_invalid_percent_escape_rejected" {
+  command = plan
+
+  variables {
+    alerts_webhook_url = "https://c.example.com/a%zz"
+  }
+
+  expect_failures = [var.alerts_webhook_url]
+}
+
+run "otlp_endpoint_with_truncated_percent_escape_rejected" {
+  command = plan
+
+  variables {
+    otlp = {
+      endpoint = "https://c.example.com/100%"
+    }
+  }
+
+  expect_failures = [var.otlp]
+}
+
+run "alerts_webhook_with_truncated_percent_escape_rejected" {
+  command = plan
+
+  variables {
+    alerts_webhook_url = "https://c.example.com/100%"
+  }
+
+  expect_failures = [var.alerts_webhook_url]
+}
+
+run "url_with_port_and_percent_escape_accepted" {
+  command = plan
+
+  variables {
+    otlp = {
+      endpoint = "https://otlp.example.com:4318/a%20b"
+    }
+    alerts_webhook_url = "https://hooks.example.com:8443/a%2Fb?c=%20d"
+  }
+}

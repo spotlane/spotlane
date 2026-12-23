@@ -827,7 +827,13 @@ STARTTLS (required) on any other port. Google Cloud
 [blocks port 25](https://cloud.google.com/compute/docs/tutorials/sending-mail); use 587 or 465.
 
 `alerts_webhook_url` is stored in plain text in `server.yaml` and in the Terraform state, so do not
-put a token in it.
+put a token in it. URLs need a host name or an IPv4 address; IPv6 literals are rejected.
+
+**Turning a feature off deletes its secret.** With `otlp = null` or `headers = false`,
+`alerts_slack = false`, `alerts_webhook_url = null`, or `alerts_email` without a `username`, the next
+apply destroys the feature's secret and all its versions. Turning the feature on again creates an
+empty secret, so the value must be entered again, or written by Terraform if the matching
+`…_version` and `TF_VAR_…` are still set.
 
 ## Networking and cost
 

@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "7061747756424457956"
+      "templateHash": "1698485694638180826"
     }
   },
   "parameters": {
@@ -249,7 +249,7 @@
       "type": "object",
       "defaultValue": {},
       "metadata": {
-        "description": "Extra resource attributes on every metric, e.g. {\"deployment.environment.name\": \"prod\"}. Needs otlpEndpoint."
+        "description": "Extra resource attributes on every metric, with string values, e.g. {\"deployment.environment.name\": \"prod\"}. Needs otlpEndpoint."
       }
     },
     "alertsSlackEnabled": {
@@ -300,14 +300,14 @@
       "type": "string",
       "defaultValue": "",
       "metadata": {
-        "description": "Sender address. Required with alertsEmailHost."
+        "description": "Sender address, such as ci@example.com or Spotlane <ci@example.com>. Required with alertsEmailHost."
       }
     },
     "alertsEmailTo": {
       "type": "array",
       "defaultValue": [],
       "metadata": {
-        "description": "Recipient addresses. At least one with alertsEmailHost."
+        "description": "Recipient addresses, one per entry. At least one with alertsEmailHost."
       }
     },
     "alertsEmailUsername": {
@@ -562,16 +562,21 @@
     "runnerImageX64Ref": "[if(empty(parameters('runnerImageX64')), coalesce(tryGet(variables('galleryImageIds'), 'ubuntu24-full-x64'), ''), parameters('runnerImageX64'))]",
     "runnerImageArm64Ref": "[if(empty(parameters('runnerImageArm64')), coalesce(tryGet(variables('galleryImageIds'), 'ubuntu24-full-arm64'), ''), parameters('runnerImageArm64'))]",
     "runnerImageRefs": "[if(and(empty(variables('runnerImageX64Ref')), empty(variables('runnerImageArm64Ref'))), fail('No runner image: set runnerImageX64 and/or runnerImageArm64, or set runnerImageBuild=true.'), createObject('x64', variables('runnerImageX64Ref'), 'arm64', variables('runnerImageArm64Ref')))]",
+    "digits": "0123456789",
+    "hexDigits": "[format('{0}abcdefABCDEF', variables('digits'))]",
+    "domainCharacters": "[format('{0}abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-.', variables('digits'))]",
+    "monitoringUrls": "[map(createArray(parameters('otlpEndpoint'), parameters('alertsWebhookUrl')), lambda('u', createObject('url', lambdaVariables('u'), 'authority', split(split(split(format('{0}//', lambdaVariables('u')), '//')[1], '/')[0], '?')[0])))]",
+    "malformedUrls": "[map(filter(variables('monitoringUrls'), lambda('u', or(or(or(or(or(empty(split(lambdaVariables('u').authority, ':')[0]), greater(length(split(lambdaVariables('u').authority, ':')), 2)), not(empty(filter(range(0, length(split(lambdaVariables('u').authority, ':')[0])), lambda('i', not(contains(format('{0}_', variables('domainCharacters')), substring(lambdaVariables('u').authority, lambdaVariables('i'), 1)))))))), and(contains(lambdaVariables('u').authority, ':'), or(or(endsWith(lambdaVariables('u').authority, ':'), greater(length(last(split(lambdaVariables('u').authority, ':'))), 5)), not(empty(filter(range(0, length(last(split(lambdaVariables('u').authority, ':')))), lambda('i', not(contains(variables('digits'), substring(last(split(lambdaVariables('u').authority, ':')), lambdaVariables('i'), 1)))))))))), not(empty(filter(skip(split(lambdaVariables('u').url, '%'), 1), lambda('e', or(not(contains(variables('hexDigits'), substring(format('{0}zz', lambdaVariables('e')), 0, 1))), not(contains(variables('hexDigits'), substring(format('{0}zz', lambdaVariables('e')), 1, 1))))))))), not(empty(filter(createArray('#', ' ', '\t', '\n', '\r'), lambda('c', contains(lambdaVariables('u').url, lambdaVariables('c'))))))))), lambda('u', lambdaVariables('u').url))]",
     "otlpIsHttps": "[startsWith(parameters('otlpEndpoint'), 'https://')]",
-    "otlpHost": "[split(replace(replace(parameters('otlpEndpoint'), 'https://', ''), 'http://', ''), '/')[0]]",
-    "otlpEndpointValid": "[and(and(and(and(and(or(variables('otlpIsHttps'), startsWith(parameters('otlpEndpoint'), 'http://')), not(empty(variables('otlpHost')))), not(contains(variables('otlpHost'), '@'))), not(contains(parameters('otlpEndpoint'), '?'))), not(contains(parameters('otlpEndpoint'), '#'))), not(contains(parameters('otlpEndpoint'), ' ')))]",
-    "telemetryError": "[if(empty(parameters('otlpEndpoint')), if(or(parameters('otlpHeadersEnabled'), not(empty(parameters('otlpResourceAttributes')))), 'otlpHeadersEnabled and otlpResourceAttributes need otlpEndpoint.', ''), if(not(variables('otlpEndpointValid')), 'otlpEndpoint must be an http or https URL without credentials, query or fragment.', if(and(parameters('otlpHeadersEnabled'), not(variables('otlpIsHttps'))), 'otlpHeadersEnabled needs an https otlpEndpoint.', if(not(empty(filter(objectKeys(parameters('otlpResourceAttributes')), lambda('k', empty(trim(lambdaVariables('k'))))))), 'otlpResourceAttributes must not have an empty key.', ''))))]",
+    "otlpEndpointValid": "[and(and(or(variables('otlpIsHttps'), startsWith(parameters('otlpEndpoint'), 'http://')), not(contains(variables('malformedUrls'), parameters('otlpEndpoint')))), not(contains(parameters('otlpEndpoint'), '?')))]",
+    "otlpNestedAttributes": "[filter(objectKeys(parameters('otlpResourceAttributes')), lambda('k', or(startsWith(string(createArray(parameters('otlpResourceAttributes')[lambdaVariables('k')])), '[{'), startsWith(string(createArray(parameters('otlpResourceAttributes')[lambdaVariables('k')])), '[['))))]",
+    "telemetryError": "[if(empty(parameters('otlpEndpoint')), if(or(parameters('otlpHeadersEnabled'), not(empty(parameters('otlpResourceAttributes')))), 'otlpHeadersEnabled and otlpResourceAttributes need otlpEndpoint.', ''), if(not(variables('otlpEndpointValid')), 'otlpEndpoint must be an http or https URL with a host name and an optional numeric port, without credentials, query, fragment or invalid percent escapes.', if(and(parameters('otlpHeadersEnabled'), not(variables('otlpIsHttps'))), 'otlpHeadersEnabled needs an https otlpEndpoint.', if(not(empty(filter(objectKeys(parameters('otlpResourceAttributes')), lambda('k', empty(trim(lambdaVariables('k'))))))), 'otlpResourceAttributes must not have an empty key.', if(not(empty(variables('otlpNestedAttributes'))), 'otlpResourceAttributes values must be strings, not objects or arrays.', '')))))]",
     "telemetryConfig": "[if(not(empty(variables('telemetryError'))), fail(variables('telemetryError')), if(empty(parameters('otlpEndpoint')), createObject(), createObject('telemetry', createObject('otlp', union(createObject('endpoint', parameters('otlpEndpoint'), 'temporality', parameters('otlpTemporality')), if(parameters('otlpHeadersEnabled'), createObject('headersSecret', 'telemetry/otlp-headers'), createObject()), if(empty(parameters('otlpResourceAttributes')), createObject(), createObject('resourceAttributes', parameters('otlpResourceAttributes'))))))))]",
-    "alertsWebhookHost": "[split(split(replace(parameters('alertsWebhookUrl'), 'https://', ''), '/')[0], '?')[0]]",
-    "alertsWebhookValid": "[and(and(and(and(startsWith(parameters('alertsWebhookUrl'), 'https://'), not(empty(variables('alertsWebhookHost')))), not(contains(variables('alertsWebhookHost'), '@'))), not(contains(parameters('alertsWebhookUrl'), '#'))), not(contains(parameters('alertsWebhookUrl'), ' ')))]",
+    "alertsWebhookValid": "[and(startsWith(parameters('alertsWebhookUrl'), 'https://'), not(contains(variables('malformedUrls'), parameters('alertsWebhookUrl'))))]",
     "alertsEmailHostValid": "[and(and(not(contains(parameters('alertsEmailHost'), ':')), not(contains(parameters('alertsEmailHost'), '/'))), not(contains(parameters('alertsEmailHost'), ' ')))]",
-    "alertsEmailBadAddresses": "[filter(concat(createArray(parameters('alertsEmailFrom')), parameters('alertsEmailTo')), lambda('a', or(or(or(or(not(contains(lambdaVariables('a'), '@')), startsWith(lambdaVariables('a'), '@')), endsWith(lambdaVariables('a'), '@')), contains(lambdaVariables('a'), '\n')), contains(lambdaVariables('a'), '\r'))))]",
-    "alertsError": "[if(and(not(empty(parameters('alertsWebhookUrl'))), not(variables('alertsWebhookValid'))), 'alertsWebhookUrl must be an https URL without credentials or fragment.', if(empty(parameters('alertsEmailHost')), if(or(or(not(empty(parameters('alertsEmailFrom'))), not(empty(parameters('alertsEmailTo')))), not(empty(parameters('alertsEmailUsername')))), 'alertsEmailFrom, alertsEmailTo and alertsEmailUsername need alertsEmailHost.', ''), if(not(variables('alertsEmailHostValid')), 'alertsEmailHost must be a host name without scheme or port.', if(empty(parameters('alertsEmailTo')), 'alertsEmailTo needs at least one address.', if(not(empty(variables('alertsEmailBadAddresses'))), 'alertsEmailFrom and alertsEmailTo must be email addresses.', '')))))]",
+    "alertsEmailAddresses": "[map(concat(createArray(parameters('alertsEmailFrom')), parameters('alertsEmailTo')), lambda('a', createObject('name', if(contains(lambdaVariables('a'), ' <'), split(lambdaVariables('a'), ' <')[0], 'none'), 'local', split(if(contains(lambdaVariables('a'), ' <'), join(skip(split(lambdaVariables('a'), ' <'), 1), ' <'), lambdaVariables('a')), '@')[0], 'domain', join(skip(split(if(contains(lambdaVariables('a'), ' <'), join(skip(split(lambdaVariables('a'), ' <'), 1), ' <'), format('{0}>', lambdaVariables('a'))), '@'), 1), '@'))))]",
+    "alertsEmailBadAddresses": "[filter(variables('alertsEmailAddresses'), lambda('a', or(or(or(or(or(or(contains(format('.{0}.', lambdaVariables('a').local), '..'), contains(format('.{0}', replace(lambdaVariables('a').domain, '>', '.')), '..')), not(endsWith(lambdaVariables('a').domain, '>'))), contains(format(' {0} ', lambdaVariables('a').name), '  ')), not(empty(filter(range(0, length(lambdaVariables('a').name)), lambda('i', not(contains(format('{0}_ ', replace(variables('domainCharacters'), '.', '')), substring(lambdaVariables('a').name, lambdaVariables('i'), 1)))))))), not(empty(filter(range(0, length(lambdaVariables('a').local)), lambda('i', not(contains(format('{0}_%+''', variables('domainCharacters')), substring(lambdaVariables('a').local, lambdaVariables('i'), 1)))))))), not(empty(filter(range(0, length(lambdaVariables('a').domain)), lambda('i', not(contains(if(equals(lambdaVariables('i'), sub(length(lambdaVariables('a').domain), 1)), '>', variables('domainCharacters')), substring(lambdaVariables('a').domain, lambdaVariables('i'), 1))))))))))]",
+    "alertsError": "[if(and(not(empty(parameters('alertsWebhookUrl'))), not(variables('alertsWebhookValid'))), 'alertsWebhookUrl must be an https URL with a host name and an optional numeric port, without credentials, fragment or invalid percent escapes.', if(empty(parameters('alertsEmailHost')), if(or(or(not(empty(parameters('alertsEmailFrom'))), not(empty(parameters('alertsEmailTo')))), not(empty(parameters('alertsEmailUsername')))), 'alertsEmailFrom, alertsEmailTo and alertsEmailUsername need alertsEmailHost.', ''), if(not(variables('alertsEmailHostValid')), 'alertsEmailHost must be a host name without scheme or port.', if(empty(parameters('alertsEmailTo')), 'alertsEmailTo needs at least one address.', if(not(empty(variables('alertsEmailBadAddresses'))), 'alertsEmailFrom and each entry of alertsEmailTo must be one address such as ci@example.com or Spotlane <ci@example.com>.', '')))))]",
     "alertsDestinations": "[union(if(parameters('alertsSlackEnabled'), createObject('slack', createObject('urlSecret', 'alerts/slack-webhook-url')), createObject()), if(empty(parameters('alertsWebhookUrl')), createObject(), createObject('webhook', createObject('url', parameters('alertsWebhookUrl'), 'signingSecret', 'alerts/webhook-signing-secret'))), if(empty(parameters('alertsEmailHost')), createObject(), createObject('email', union(createObject('host', parameters('alertsEmailHost'), 'port', parameters('alertsEmailPort'), 'from', parameters('alertsEmailFrom'), 'to', parameters('alertsEmailTo')), if(empty(parameters('alertsEmailUsername')), createObject(), createObject('username', parameters('alertsEmailUsername'), 'passwordSecret', 'alerts/smtp-password'))))))]",
     "alertsConfig": "[if(not(empty(variables('alertsError'))), fail(variables('alertsError')), if(empty(variables('alertsDestinations')), createObject(), createObject('alerts', variables('alertsDestinations'))))]"
   },

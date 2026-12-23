@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -210,7 +211,11 @@ func (p *armParser) call(name string, args []armExpr) armExpr {
 			}
 			return func(v any) (any, error) {
 				inner := *outer
-				inner.lambda = map[string]any{param.(string): v}
+				inner.lambda = maps.Clone(outer.lambda)
+				if inner.lambda == nil {
+					inner.lambda = map[string]any{}
+				}
+				inner.lambda[param.(string)] = v
 				return args[1](&inner)
 			}, nil
 		}
@@ -271,6 +276,58 @@ func (p *armParser) call(name string, args []armExpr) armExpr {
 			return strings.HasSuffix(strings.ToLower(a[0].(string)), strings.ToLower(a[1].(string))), nil
 		case "replace":
 			return strings.ReplaceAll(a[0].(string), a[1].(string), a[2].(string)), nil
+		case "string":
+			raw, err := json.Marshal(a[0])
+			return string(raw), err
+		case "format":
+			out := a[0].(string)
+			for i, v := range a[1:] {
+				out = strings.ReplaceAll(out, fmt.Sprintf("{%d}", i), fmt.Sprint(v))
+			}
+			return out, nil
+		case "length":
+			if v, ok := a[0].(string); ok {
+				return float64(len(v)), nil
+			}
+			return float64(len(a[0].([]any))), nil
+		case "sub":
+			return a[0].(float64) - a[1].(float64), nil
+		case "greater":
+			return a[0].(float64) > a[1].(float64), nil
+		case "range":
+			out := []any{}
+			for i := range int(a[1].(float64)) {
+				out = append(out, a[0].(float64)+float64(i))
+			}
+			return out, nil
+		case "substring":
+			v, start, n := a[0].(string), int(a[1].(float64)), int(a[2].(float64))
+			if start+n > len(v) {
+				return nil, fmt.Errorf("substring(%q, %d, %d) is out of range", v, start, n)
+			}
+			return v[start : start+n], nil
+		case "last":
+			v := a[0].([]any)
+			return v[len(v)-1], nil
+		case "skip":
+			v := a[0].([]any)
+			return v[min(int(a[1].(float64)), len(v)):], nil
+		case "join":
+			parts := []string{}
+			for _, v := range a[0].([]any) {
+				parts = append(parts, v.(string))
+			}
+			return strings.Join(parts, a[1].(string)), nil
+		case "map":
+			out := []any{}
+			for _, v := range a[0].([]any) {
+				r, err := a[1].(func(any) (any, error))(v)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, r)
+			}
+			return out, nil
 		case "trim":
 			return strings.TrimSpace(a[0].(string)), nil
 		case "split":
@@ -530,17 +587,53 @@ func TestAzureMonitoringRejectsInvalidInput(t *testing.T) {
 		{map[string]any{"otlpEndpoint": "https://otlp.example.com?key=1"}, "otlpEndpoint must"},
 		{map[string]any{"otlpEndpoint": "http://otlp.example.com", "otlpHeadersEnabled": true}, "https otlpEndpoint"},
 		{map[string]any{"otlpEndpoint": "https://otlp.example.com", "otlpResourceAttributes": map[string]any{" ": "x"}}, "empty key"},
+		{map[string]any{"otlpEndpoint": "https://otlp.example.com", "otlpResourceAttributes": map[string]any{"team": map[string]any{"name": "ci"}}}, "must be strings"},
+		{map[string]any{"otlpEndpoint": "https://otlp.example.com", "otlpResourceAttributes": map[string]any{"env": "prod", "team": []any{"ci"}}}, "must be strings"},
 		{map[string]any{"alertsWebhookUrl": "http://hooks.example.com"}, "alertsWebhookUrl must"},
 		{map[string]any{"alertsWebhookUrl": "https://user@hooks.example.com/a"}, "alertsWebhookUrl must"},
 		{map[string]any{"alertsWebhookUrl": "https://hooks.example.com/a#b"}, "alertsWebhookUrl must"},
 		{map[string]any{"alertsEmailUsername": "apikey"}, "need alertsEmailHost"},
 		{email("alertsEmailHost", "smtp.example.com:587"), "alertsEmailHost must"},
-		{email("alertsEmailFrom", ""), "email addresses"},
+		{email("alertsEmailFrom", ""), "one address"},
 		{email("alertsEmailTo", []any{}), "at least one"},
-		{email("alertsEmailTo", []any{"ops@example.com", "ops"}), "email addresses"},
+		{email("alertsEmailTo", []any{"ops@example.com", "ops"}), "one address"},
+		{email("alertsEmailTo", []any{"a@example.com,b@example.com"}), "one address"},
 	} {
 		if _, err := azureMonitoring(t, root, tc.params); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%v: error = %v, want %q", tc.params, err, tc.want)
+		}
+	}
+	for _, u := range []string{
+		"https://c.example.com:port", "https://c.example.com:", "https://c.example.com:1:2", "https://:443",
+		"https://c.example.com/a%zz", "https://c.example.com/100%", "https://c.example.com/%2", "https://c%zz.example.com",
+		"https://c.example.com/a b", "https://c.example.com/a\n", "https://c.example.com#a", "https:///a",
+	} {
+		for _, param := range []string{"otlpEndpoint", "alertsWebhookUrl"} {
+			if _, err := azureMonitoring(t, root, map[string]any{param: u}); err == nil || !strings.Contains(err.Error(), param+" must") {
+				t.Errorf("%s %q: error = %v", param, u, err)
+			}
+		}
+	}
+	for _, a := range []string{
+		"Acme, Inc. <ci@example.com>", "CI: Spotlane <ci@example.com>", " <ci@example.com>", "CI  Spotlane <ci@example.com>",
+		"CI <ci@example.com", "ci@example.com>", "<ci@example.com>", "CI <>", "CI <ci@example.com> <b@example.com>", "CI ci@example.com",
+		"ci@@example.com", "@example.com", "ci@", ".ci@example.com", "ci.@example.com", "ci@example..com", "ci@example.com.", "ci@example.com\n",
+	} {
+		for param, v := range map[string]any{"alertsEmailFrom": a, "alertsEmailTo": []any{"ops@example.com", a}} {
+			if _, err := azureMonitoring(t, root, email(param, v)); err == nil || !strings.Contains(err.Error(), "one address") {
+				t.Errorf("%s %q: error = %v", param, a, err)
+			}
+		}
+	}
+	for _, params := range []map[string]any{
+		{"otlpEndpoint": "https://otlp.example.com:4318/a%20b", "otlpResourceAttributes": map[string]any{"team": "{ci}", "shard": 1.0}},
+		{"alertsWebhookUrl": "https://hooks.example.com:8443/a%2Fb?c=%20d"},
+		{"alertsWebhookUrl": "https://hooks.example.com?next=https://ci.example.com:x/"},
+		email("alertsEmailFrom", "ci+alerts@mail.example.com"),
+		email("alertsEmailTo", []any{"Build team_1 <o'ps.a%b@example.com>"}),
+	} {
+		if _, err := azureMonitoring(t, root, params); err != nil {
+			t.Errorf("%v: %v", params, err)
 		}
 	}
 	port, temporality := root.Parameters["alertsEmailPort"], root.Parameters["otlpTemporality"]

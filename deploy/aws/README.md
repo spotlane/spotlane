@@ -123,7 +123,7 @@ With the template from `main`, add
 | `OtlpEndpoint` | empty | `https` base URL of an OTLP/HTTP metrics receiver. Empty sends no metrics. See [Metrics and alerts](#metrics-and-alerts). |
 | `OtlpTemporality` | `cumulative` | `cumulative` or `delta`, whichever the receiver expects. |
 | `OtlpHeaders` | `false` | `true` creates `<stack>/telemetry/otlp-headers` for the receiver's authentication headers. Needs `OtlpEndpoint`. |
-| `OtlpResourceAttributes` | empty | Extra resource attributes, `key=value` pairs separated by commas, for example `deployment.environment.name=prod,team=ci`. Needs `OtlpEndpoint`. |
+| `OtlpResourceAttributes` | empty | Extra resource attributes, `key=value` pairs separated by commas, for example `deployment.environment.name=prod,team=ci`. Use each key once: a repeated key stops the control plane at start. Needs `OtlpEndpoint`. |
 | `AlertsSlack` | `false` | `true` sends alerts to Slack and creates `<stack>/alerts/slack-webhook-url`. |
 | `AlertsWebhookUrl` | empty | `https` URL that receives alerts as signed POST requests; creates `<stack>/alerts/webhook-signing-secret`. |
 | `AlertsEmailHost` / `AlertsEmailPort` | empty / 587 | SMTP server for alert email. Empty host sends none. |
@@ -376,9 +376,31 @@ Email always uses TLS: implicit on port 465, STARTTLS (required) on any other po
 default; use 587 or 465.
 
 **Limits.** `OtlpEndpoint` must be `https` here (the server also accepts `http` without headers, but
-template rules cannot compare the two). The length limits of these parameters keep `server.yaml`
-under the 4 KB of a Standard SSM parameter. `AlertsWebhookUrl` is stored in plain text in that
-parameter, so do not put a token in it. Turning a feature off removes its secret from the stack.
+template rules cannot compare the two). URLs need a host name or an IPv4 address; IPv6 literals are
+rejected. Use each key of `OtlpResourceAttributes` once: a template pattern cannot detect a repeated
+key, and the server refuses to start with one, which stops the whole control plane until you
+correct the parameter.
+
+`server.yaml` is an SSM parameter with the
+[Intelligent-Tiering](https://docs.aws.amazon.com/systems-manager/latest/userguide/ps-default-tier.html)
+tier: free up to 4 KB, which covers an ordinary configuration with every feature on. Values close to
+the maximum lengths together with OIDC sign-in can pass 4 KB; Parameter Store then turns it into an
+advanced parameter (up to 8 KB, [$0.05 per month](https://aws.amazon.com/systems-manager/pricing/)
+plus $0.05 per 10,000 reads or writes; the server reads it once per start). An advanced parameter
+[cannot go back](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_PutParameter.html)
+to the free tier when the config shrinks, short of deleting and recreating it. The same settings
+must also fit the 4 KB of environment variables of the function, which very long `Oidc*` lists can
+exceed; the stack update then fails.
+
+`AlertsWebhookUrl` is stored in plain text in that parameter and in the function's
+`SPOTLANE_CONFIG_REVISION` environment variable, where everyone who can view the function's
+configuration sees it. Do not put a token in it.
+
+**Turning a feature off deletes its secret.** `OtlpHeaders=false`, `AlertsSlack=false`, or an empty
+`OtlpEndpoint`, `AlertsWebhookUrl` or `AlertsEmailUsername` removes the secret from the stack, and
+CloudFormation deletes it
+[without a recovery window](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html).
+Turning the feature on again creates an empty secret, so the value must be entered again.
 
 ## How queue and tick events reach the server
 
@@ -455,8 +477,9 @@ The template is written against these changes; none of them is in `spotlane-serv
 
 The config contains the Function URL, and the Function URL is created from the function, so the
 config cannot be an environment variable of that function (circular dependency). It is an SSM
-`String` parameter (Standard tier: free, 4 KB; the rendered config is ~1 KB, about 4 KB with every metrics and alert setting at its
-maximum length, and a test enforces the limit). Change `cmd/spotlane-server/main.go`:
+`String` parameter (Intelligent-Tiering: free up to 4 KB, advanced up to 8 KB; the rendered config is
+~1 KB, about 4.6 KB with OIDC and every metrics and alert setting at its maximum length, and a test
+enforces the limit). Change `cmd/spotlane-server/main.go`:
 
 - If `SPOTLANE_SERVER_CONFIG_SSM_PARAMETER` is set, call `ssm:GetParameter` with that name (region
   from `AWS_REGION`, credentials from the default chain) and pass `Parameter.Value` to
@@ -636,7 +659,7 @@ not machine-verifiable and should be checked on the page.
 | S3 Standard | GET $0.0004 / 1,000; PUT ~$0.005 / 1,000*; storage ~$0.023 / GB-month* | https://aws.amazon.com/s3/pricing/ |
 | Public IPv4 | $0.005 / hour per in-use address, no free tier | https://aws.amazon.com/vpc/pricing/ |
 | EBS gp3 | ~$0.08 / GB-month*, billed per second (60 s minimum) | https://aws.amazon.com/ebs/pricing/ |
-| SSM Parameter Store | Standard parameters, no charge* | https://aws.amazon.com/systems-manager/pricing/ |
+| SSM Parameter Store | Standard parameters, no charge*; `server.yaml` over 4 KB becomes an advanced parameter, $0.05 per month | https://aws.amazon.com/systems-manager/pricing/ |
 | CodeBuild | `general1.small` $0.005 / build minute* (from the page's example), rounded up to the minute; 100 build minutes / month free (`general1.small` or `arm1.small`, does not expire) | https://aws.amazon.com/codebuild/pricing/ |
 | ECR | $0.10 / GB-month private storage*; data transfer in and same-Region transfer to Lambda free | https://aws.amazon.com/ecr/pricing/ |
 
@@ -756,7 +779,27 @@ either, it fails with a message that names this setting. It never falls back to 
   `RunnerImageBuild=false`; a template rule rejects the update otherwise. To move to the built
   images, clear `RunnerImageArm64`/`RunnerImageX64` after the first build succeeded.
 - Config-only changes (images, CI app ID, subnets, `Oidc*`, `Otlp*` and `Alerts*` parameters) rewrite the SSM parameter and change
-  `SPOTLANE_CONFIG_REVISION`, which makes Lambda start fresh execution environments.
+  `SPOTLANE_CONFIG_REVISION`, which makes Lambda start fresh execution environments. CloudFormation
+  updates the function before the parameter, because the config contains the Function URL, and the
+  server reads the parameter only when it starts. An environment that starts between the two
+  therefore keeps the old configuration, and the tick, once a minute, keeps it in use until Lambda
+  recycles it, which happens
+  [every few hours](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html).
+  You notice it when the stack update has finished but the Settings page still shows the old state
+  (for example, metrics or an alert destination still off). To force fresh environments, change the
+  function's timeout and put it back, after the stack update has finished:
+
+  ```sh
+  fn=<stack>-server
+  aws lambda update-function-configuration --function-name "$fn" --timeout 59 --query LastUpdateStatus &&
+    aws lambda wait function-updated-v2 --function-name "$fn" &&
+    aws lambda update-function-configuration --function-name "$fn" --timeout 60 --query LastUpdateStatus &&
+    aws lambda wait function-updated-v2 --function-name "$fn"
+  ```
+
+  [Every configuration change](https://aws.amazon.com/blogs/compute/operating-lambda-performance-optimization-part-1/)
+  replaces the running environments. The function ends with the template's timeout of 60 seconds, so
+  the stack does not drift; if the command stops halfway, run it again.
 
 ## Several installs in one account
 
@@ -843,12 +886,13 @@ deploy/aws/scripts/check-against-server.sh
 - `template_test.go` (public module, no private imports) parses the template, evaluates the
   intrinsic functions with fake values, and checks: the table equals
   `testdata/create-table-input.json`; `server.yaml` renders for each CI provider and network mode,
-  decodes with unknown fields rejected and stays under 4 KB; secret names match the server's; the
+  decodes with unknown fields rejected and stays under the free 4 KB; secret names match the server's; the
   IAM action list; `WriteSecrets` names exactly session keys plus the enabled provider's secrets;
   the OIDC template rules; the session-key generator yields base64 of at least 32 bytes; the tick payload is a pass-through event; queue settings.
 - `observability_test.go` checks that metrics and alerts are absent by default, the exact config and
   secrets of each feature, the rules and parameter patterns, and that the longest accepted values
-  still fit the SSM parameter and Lambda's 4 KB of environment variables.
+  still fit an advanced SSM parameter (8 KB) and Lambda's 4 KB of environment variables, with
+  realistic resource names and an OIDC configuration.
 - `image_copy_test.go` checks the image source rule and parameter patterns, that copy mode creates
   the repository, build and custom resource and points the function at `<repository>@<copied digest>`
   while override mode creates none of them, the repository settings, the pinned and

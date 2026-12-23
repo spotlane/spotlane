@@ -164,16 +164,16 @@ func TestTelemetryAndAlertsPatterns(t *testing.T) {
 	tpl := loadTemplate(t)
 	for param, values := range map[string]struct{ good, bad []string }{
 		"OtlpEndpoint": {
-			good: []string{"", "https://otlp.example.com", "https://otlp.example.com:4318/otlp"},
-			bad:  []string{"http://otlp.example.com", "otlp.example.com", "https://", "https:///v1", "https://user:pass@otlp.example.com", "https://otlp.example.com?key=1", "https://otlp.example.com/#x", `https://otlp.example.com/"`},
+			good: []string{"", "https://otlp.example.com", "https://otlp.example.com:4318/otlp", "https://otlp.example.com/a%20b"},
+			bad:  []string{"http://otlp.example.com", "otlp.example.com", "https://", "https:///v1", "https://user:pass@otlp.example.com", "https://otlp.example.com?key=1", "https://otlp.example.com/#x", `https://otlp.example.com/"`, "https://c.example.com:port", "https://c.example.com:", "https://c.example.com/a%zz", "https://c.example.com/100%", "https://c%zz.example.com"},
 		},
 		"OtlpResourceAttributes": {
 			good: []string{"", "team=ci", "deployment.environment.name=prod,team=ci"},
 			bad:  []string{"team", "=ci", "team=", "team=ci,", "team=ci, env=prod", "a=b=c", `team="ci"`},
 		},
 		"AlertsWebhookUrl": {
-			good: []string{"", "https://hooks.example.com", "https://hooks.example.com/a?b=c", "https://hooks.example.com?b=c"},
-			bad:  []string{"http://hooks.example.com", "https://user@hooks.example.com/a", "https://hooks.example.com/a#b", "https://"},
+			good: []string{"", "https://hooks.example.com", "https://hooks.example.com/a?b=c", "https://hooks.example.com?b=c", "https://hooks.example.com:8443/a%2Fb?c=%20d"},
+			bad:  []string{"http://hooks.example.com", "https://user@hooks.example.com/a", "https://hooks.example.com/a#b", "https://", "https://c.example.com:port", "https://c.example.com/a%zz", "https://c.example.com/100%"},
 		},
 		"AlertsEmailHost": {
 			good: []string{"", "smtp.example.com"},
@@ -206,6 +206,50 @@ func TestTelemetryAndAlertsPatterns(t *testing.T) {
 	}
 }
 
+const (
+	freeParameterBytes = 4096
+	maxParameterBytes  = 8192
+	maxFunctionEnv     = 4096
+)
+
+var realisticOIDC = map[string]any{
+	"OidcIssuer":             "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0",
+	"OidcClientId":           "66666666-7777-8888-9999-000000000000",
+	"OidcConfidentialClient": "true",
+	"OidcAllowedEmails":      "first.person@example.com,second.person@example.com,third.person@example.com",
+	"OidcAllowedDomains":     "example.com,ci.example.com",
+	"OidcAllowedGroups":      "aaaaaaaa-1111-2222-3333-444444444444,bbbbbbbb-1111-2222-3333-444444444444",
+}
+
+func physicalNames(t *testing.T, text string) string {
+	t.Helper()
+	for _, r := range [][2]string{
+		{fakeRegion, "ap-southeast-1"},
+		{"spotlane-Table-ABC", "spotlane-Table-1A2B3C4D5E6F7"},
+		{"spotlane-Queue-ABC", "spotlane-Queue-1A2B3C4D5E6F7"},
+		{"spotlane-bucket-abc", "spotlane-bucket-1a2b3c4d5e6f7"},
+		{"spotlane-cachebucket-abc", "spotlane-cachebucket-1a2b3c4d5e6f7"},
+		{"spotlane-RunnerInstanceProfile-ABC", "spotlane-RunnerInstanceProfile-1A2B3C4D5E6F7"},
+	} {
+		if !strings.Contains(text, r[0]) {
+			t.Fatalf("config has no %s", r[0])
+		}
+		text = strings.ReplaceAll(text, r[0], r[1])
+	}
+	return text
+}
+
+func TestConfigParameterTier(t *testing.T) {
+	tpl := loadTemplate(t)
+	s := newStack(tpl, withParams(observabilityParams, realisticOIDC, map[string]any{"GitHubAppId": 123456789}))
+	if tier := s.resources["ServerConfig"]["Properties"].(map[string]any)["Tier"]; tier != "Intelligent-Tiering" {
+		t.Errorf("tier = %v, want Intelligent-Tiering", tier)
+	}
+	if n := len(physicalNames(t, renderConfig(t, s))); n > freeParameterBytes {
+		t.Errorf("an ordinary config with every feature on is %d bytes, over the free tier's %d", n, freeParameterBytes)
+	}
+}
+
 func TestLongestTelemetryAndAlertsFitLimits(t *testing.T) {
 	tpl := loadTemplate(t)
 	limit := func(param string) int {
@@ -221,7 +265,7 @@ func TestLongestTelemetryAndAlertsFitLimits(t *testing.T) {
 	list := func(param, item string) string {
 		return strings.TrimSuffix(strings.Repeat(item+",", (limit(param)+1)/(len(item)+1)), ",")
 	}
-	s := newStack(tpl, withParams(observabilityParams, map[string]any{
+	s := newStack(tpl, withParams(observabilityParams, realisticOIDC, map[string]any{
 		"GitHubAppId":                   123456789,
 		"CreatePrivateSubnets":          "true",
 		"RunnerImageBuildGpu":           "true",
@@ -236,15 +280,21 @@ func TestLongestTelemetryAndAlertsFitLimits(t *testing.T) {
 		"AlertsEmailTo":                 list("AlertsEmailTo", "ci@example.com"),
 		"AlertsEmailUsername":           pad("AlertsEmailUsername", "", ""),
 	}))
-	if n := len(renderConfig(t, s)); n > 4096 {
-		t.Errorf("config is %d bytes, over the 4 KB Standard parameter limit", n)
+	n := len(physicalNames(t, renderConfig(t, s)))
+	t.Logf("config is %d bytes", n)
+	if n > maxParameterBytes {
+		t.Errorf("config is %d bytes, over the %d of an advanced parameter", n, maxParameterBytes)
 	}
 	size := 0
 	env := s.resources["ServerFunction"]["Properties"].(map[string]any)["Environment"].(map[string]any)["Variables"].(map[string]any)
 	for k, v := range env {
-		size += len(k) + len(fmt.Sprint(s.eval(v)))
+		value := fmt.Sprint(s.eval(v))
+		value = strings.ReplaceAll(value, fakeRegion, "ap-southeast-1")
+		value = strings.ReplaceAll(value, "spotlane-Queue-ABC", "spotlane-Queue-1A2B3C4D5E6F7")
+		size += len(k) + len(value)
 	}
-	if size > 4096 {
-		t.Errorf("function environment is %d bytes, over Lambda's 4 KB limit", size)
+	t.Logf("function environment is %d bytes", size)
+	if size > maxFunctionEnv {
+		t.Errorf("function environment is %d bytes, over Lambda's %d", size, maxFunctionEnv)
 	}
 }

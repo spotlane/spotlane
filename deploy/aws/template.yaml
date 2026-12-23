@@ -131,7 +131,7 @@ Parameters:
     Default: ""
     MaxLength: 256
     Description: Base URL of an OTLP/HTTP metrics receiver, https only, without credentials or query. Empty sends no metrics.
-    AllowedPattern: '^$|^https://[^\s"\\/?#@]+(/[^\s"\\?#]*)?$'
+    AllowedPattern: '^$|^https://[A-Za-z0-9._-]+(:[0-9]{1,5})?(/([^\s"\\?#%]|%[0-9A-Fa-f]{2})*)?$'
   OtlpTemporality:
     Type: String
     Default: cumulative
@@ -146,7 +146,7 @@ Parameters:
     Type: String
     Default: ""
     MaxLength: 256
-    Description: Extra resource attributes on every metric, as key=value pairs separated by commas (no spaces, each key once). Needs OtlpEndpoint.
+    Description: Extra resource attributes on every metric, as key=value pairs separated by commas (no spaces). Use each key once, because a repeated key passes this form but stops the control plane at start. Needs OtlpEndpoint.
     AllowedPattern: '^$|^[^\s,="\\]+=[^\s,="\\]+(,[^\s,="\\]+=[^\s,="\\]+)*$'
   AlertsSlack:
     Type: String
@@ -157,8 +157,8 @@ Parameters:
     Type: String
     Default: ""
     MaxLength: 256
-    Description: https URL that receives alerts as signed POST requests. Stored in plain text in server.yaml, so keep tokens out of it. A value creates the <stack>/alerts/webhook-signing-secret placeholder.
-    AllowedPattern: '^$|^https://[^\s"\\/?#@]+([/?][^\s"\\#]*)?$'
+    Description: https URL that receives alerts as signed POST requests. Stored in plain text in server.yaml and in the function's environment, so keep tokens out of it. A value creates the <stack>/alerts/webhook-signing-secret placeholder.
+    AllowedPattern: '^$|^https://[A-Za-z0-9._-]+(:[0-9]{1,5})?([/?]([^\s"\\#%]|%[0-9A-Fa-f]{2})*)?$'
   AlertsEmailHost:
     Type: String
     Default: ""
@@ -849,7 +849,7 @@ Resources:
     Properties:
       Name: !Sub "/${AWS::StackName}/server.yaml"
       Type: String
-      Tier: Standard
+      Tier: Intelligent-Tiering
       Description: spotlane-server server.yaml (no secrets; secrets live in Secrets Manager)
       Value: !Sub
         - |

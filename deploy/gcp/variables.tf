@@ -243,8 +243,8 @@ variable "otlp" {
   default = null
 
   validation {
-    condition     = var.otlp == null ? true : can(regex("^https?://[^\\s/?#@]+(/[^\\s?#]*)?$", var.otlp.endpoint))
-    error_message = "otlp.endpoint must be an http or https URL without credentials, query or fragment."
+    condition     = var.otlp == null ? true : can(regex("^https?://[A-Za-z0-9._-]+(:[0-9]{1,5})?(/([^\\s?#%]|%[0-9A-Fa-f]{2})*)?$", var.otlp.endpoint))
+    error_message = "otlp.endpoint must be an http or https URL with a host name and an optional numeric port, without credentials, query, fragment or invalid percent escapes."
   }
 
   validation {
@@ -275,8 +275,8 @@ variable "alerts_webhook_url" {
   default     = null
 
   validation {
-    condition     = var.alerts_webhook_url == null ? true : can(regex("^https://[^\\s/?#@]+([/?][^\\s#]*)?$", var.alerts_webhook_url))
-    error_message = "alerts_webhook_url must be an https URL without credentials or fragment."
+    condition     = var.alerts_webhook_url == null ? true : can(regex("^https://[A-Za-z0-9._-]+(:[0-9]{1,5})?([/?]([^\\s#%]|%[0-9A-Fa-f]{2})*)?$", var.alerts_webhook_url))
+    error_message = "alerts_webhook_url must be an https URL with a host name and an optional numeric port, without credentials, fragment or invalid percent escapes."
   }
 }
 
