@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/spotlane/spotlane/compare/v0.5.4...v0.6.0) (2026-12-28)
+
+
+### Features
+
+* add metrics and alert settings to the config and installers ([#45](https://github.com/spotlane/spotlane/issues/45)) ([c0fb4c5](https://github.com/spotlane/spotlane/commit/c0fb4c56562309485c85c6d8ce8ee9b5e782ca47))
+
 ## [0.5.4](https://github.com/spotlane/spotlane/compare/v0.5.3...v0.5.4) (2026-12-21)
 
 
