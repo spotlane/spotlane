@@ -38,6 +38,11 @@ output "auth_secret_ids" {
   value       = local.auth_secret_ids
 }
 
+output "monitoring_secret_ids" {
+  description = "Secret Manager IDs the server reads for metrics export and alerts. Empty when both are off."
+  value       = local.monitoring_secret_ids
+}
+
 output "oidc_redirect_uri" {
   description = "Redirect URI to register with the OIDC provider."
   value       = "${local.control_plane}/auth/callback"

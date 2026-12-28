@@ -79,6 +79,14 @@ resource "google_cloud_run_v2_service" "this" {
         value = tostring(var.oidc_client_secret_version)
       }
 
+      dynamic "env" {
+        for_each = local.monitoring_secret_versions
+        content {
+          name  = "SPOTLANE_${env.key}_VERSION"
+          value = tostring(env.value)
+        }
+      }
+
       volume_mounts {
         name       = "config"
         mount_path = local.config_mount
@@ -113,6 +121,10 @@ resource "google_cloud_run_v2_service" "this" {
     google_secret_manager_secret_version.admin_token,
     google_secret_manager_secret_version.session_keys,
     google_secret_manager_secret_version.oidc_client_secret,
+    google_secret_manager_secret_version.otlp_headers,
+    google_secret_manager_secret_version.alerts_slack_webhook_url,
+    google_secret_manager_secret_version.alerts_webhook_signing_secret,
+    google_secret_manager_secret_version.alerts_smtp_password,
     google_secret_manager_secret_iam_member.controller_writable,
     google_project_iam_member.controller_firestore,
     google_project_iam_member.controller_compute,

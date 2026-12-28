@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "3404919226718058012"
+      "templateHash": "1698485694638180826"
     }
   },
   "parameters": {
@@ -211,6 +211,117 @@
       "defaultValue": "",
       "metadata": {
         "description": "Optional Buildkite REST API token: read_build_logs to read job logs for failure triage, read_builds and write_builds to rerun jobs whose machine was lost. Empty keeps the stored value."
+      }
+    },
+    "otlpEndpoint": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "OTLP/HTTP endpoint that receives metrics (base URL, no credentials, query or fragment). Empty sends no metrics."
+      }
+    },
+    "otlpTemporality": {
+      "type": "string",
+      "defaultValue": "cumulative",
+      "allowedValues": [
+        "cumulative",
+        "delta"
+      ],
+      "metadata": {
+        "description": "Metric temporality the OTLP receiver expects."
+      }
+    },
+    "otlpHeadersEnabled": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "true: the server reads telemetry/otlp-headers for the receiver's authentication headers. Needs an https otlpEndpoint."
+      }
+    },
+    "otlpHeaders": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Authentication headers of the OTLP receiver (with otlpHeadersEnabled). Empty keeps the stored value (placeholder on first deploy with keyMode=script)."
+      }
+    },
+    "otlpResourceAttributes": {
+      "type": "object",
+      "defaultValue": {},
+      "metadata": {
+        "description": "Extra resource attributes on every metric, with string values, e.g. {\"deployment.environment.name\": \"prod\"}. Needs otlpEndpoint."
+      }
+    },
+    "alertsSlackEnabled": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Send alerts to a Slack incoming webhook."
+      }
+    },
+    "alertsSlackWebhookUrl": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Slack incoming webhook URL (with alertsSlackEnabled). Empty keeps the stored value."
+      }
+    },
+    "alertsWebhookUrl": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "https URL that receives alerts as signed POST requests. Stored in plain text in server.yaml, so keep tokens out of it. Empty disables it."
+      }
+    },
+    "alertsWebhookSigningSecret": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Key that signs alert webhook requests (with alertsWebhookUrl). Empty keeps the stored value."
+      }
+    },
+    "alertsEmailHost": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "SMTP host name for alert email, without scheme or port. Empty sends no email."
+      }
+    },
+    "alertsEmailPort": {
+      "type": "int",
+      "defaultValue": 587,
+      "minValue": 1,
+      "maxValue": 65535,
+      "metadata": {
+        "description": "SMTP port. Azure does not support outbound port 25 from Container Apps."
+      }
+    },
+    "alertsEmailFrom": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Sender address, such as ci@example.com or Spotlane <ci@example.com>. Required with alertsEmailHost."
+      }
+    },
+    "alertsEmailTo": {
+      "type": "array",
+      "defaultValue": [],
+      "metadata": {
+        "description": "Recipient addresses, one per entry. At least one with alertsEmailHost."
+      }
+    },
+    "alertsEmailUsername": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "SMTP user name. Empty sends without authentication."
+      }
+    },
+    "alertsSmtpPassword": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "SMTP password (with alertsEmailUsername). Empty keeps the stored value."
       }
     },
     "keyMode": {
@@ -450,7 +561,24 @@
     "optInImages": "[toObject(filter(variables('builtImages'), lambda('img', or(equals(lambdaVariables('img'), 'ubuntu24-gpu-x64'), equals(lambdaVariables('img'), 'windows25-full-x64')))), lambda('img', lambdaVariables('img')), lambda('img', createObject('azure', variables('galleryImageIds')[lambdaVariables('img')])))]",
     "runnerImageX64Ref": "[if(empty(parameters('runnerImageX64')), coalesce(tryGet(variables('galleryImageIds'), 'ubuntu24-full-x64'), ''), parameters('runnerImageX64'))]",
     "runnerImageArm64Ref": "[if(empty(parameters('runnerImageArm64')), coalesce(tryGet(variables('galleryImageIds'), 'ubuntu24-full-arm64'), ''), parameters('runnerImageArm64'))]",
-    "runnerImageRefs": "[if(and(empty(variables('runnerImageX64Ref')), empty(variables('runnerImageArm64Ref'))), fail('No runner image: set runnerImageX64 and/or runnerImageArm64, or set runnerImageBuild=true.'), createObject('x64', variables('runnerImageX64Ref'), 'arm64', variables('runnerImageArm64Ref')))]"
+    "runnerImageRefs": "[if(and(empty(variables('runnerImageX64Ref')), empty(variables('runnerImageArm64Ref'))), fail('No runner image: set runnerImageX64 and/or runnerImageArm64, or set runnerImageBuild=true.'), createObject('x64', variables('runnerImageX64Ref'), 'arm64', variables('runnerImageArm64Ref')))]",
+    "digits": "0123456789",
+    "hexDigits": "[format('{0}abcdefABCDEF', variables('digits'))]",
+    "domainCharacters": "[format('{0}abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-.', variables('digits'))]",
+    "monitoringUrls": "[map(createArray(parameters('otlpEndpoint'), parameters('alertsWebhookUrl')), lambda('u', createObject('url', lambdaVariables('u'), 'authority', split(split(split(format('{0}//', lambdaVariables('u')), '//')[1], '/')[0], '?')[0])))]",
+    "malformedUrls": "[map(filter(variables('monitoringUrls'), lambda('u', or(or(or(or(or(empty(split(lambdaVariables('u').authority, ':')[0]), greater(length(split(lambdaVariables('u').authority, ':')), 2)), not(empty(filter(range(0, length(split(lambdaVariables('u').authority, ':')[0])), lambda('i', not(contains(format('{0}_', variables('domainCharacters')), substring(lambdaVariables('u').authority, lambdaVariables('i'), 1)))))))), and(contains(lambdaVariables('u').authority, ':'), or(or(endsWith(lambdaVariables('u').authority, ':'), greater(length(last(split(lambdaVariables('u').authority, ':'))), 5)), not(empty(filter(range(0, length(last(split(lambdaVariables('u').authority, ':')))), lambda('i', not(contains(variables('digits'), substring(last(split(lambdaVariables('u').authority, ':')), lambdaVariables('i'), 1)))))))))), not(empty(filter(skip(split(lambdaVariables('u').url, '%'), 1), lambda('e', or(not(contains(variables('hexDigits'), substring(format('{0}zz', lambdaVariables('e')), 0, 1))), not(contains(variables('hexDigits'), substring(format('{0}zz', lambdaVariables('e')), 1, 1))))))))), not(empty(filter(createArray('#', ' ', '\t', '\n', '\r'), lambda('c', contains(lambdaVariables('u').url, lambdaVariables('c'))))))))), lambda('u', lambdaVariables('u').url))]",
+    "otlpIsHttps": "[startsWith(parameters('otlpEndpoint'), 'https://')]",
+    "otlpEndpointValid": "[and(and(or(variables('otlpIsHttps'), startsWith(parameters('otlpEndpoint'), 'http://')), not(contains(variables('malformedUrls'), parameters('otlpEndpoint')))), not(contains(parameters('otlpEndpoint'), '?')))]",
+    "otlpNestedAttributes": "[filter(objectKeys(parameters('otlpResourceAttributes')), lambda('k', or(startsWith(string(createArray(parameters('otlpResourceAttributes')[lambdaVariables('k')])), '[{'), startsWith(string(createArray(parameters('otlpResourceAttributes')[lambdaVariables('k')])), '[['))))]",
+    "telemetryError": "[if(empty(parameters('otlpEndpoint')), if(or(parameters('otlpHeadersEnabled'), not(empty(parameters('otlpResourceAttributes')))), 'otlpHeadersEnabled and otlpResourceAttributes need otlpEndpoint.', ''), if(not(variables('otlpEndpointValid')), 'otlpEndpoint must be an http or https URL with a host name and an optional numeric port, without credentials, query, fragment or invalid percent escapes.', if(and(parameters('otlpHeadersEnabled'), not(variables('otlpIsHttps'))), 'otlpHeadersEnabled needs an https otlpEndpoint.', if(not(empty(filter(objectKeys(parameters('otlpResourceAttributes')), lambda('k', empty(trim(lambdaVariables('k'))))))), 'otlpResourceAttributes must not have an empty key.', if(not(empty(variables('otlpNestedAttributes'))), 'otlpResourceAttributes values must be strings, not objects or arrays.', '')))))]",
+    "telemetryConfig": "[if(not(empty(variables('telemetryError'))), fail(variables('telemetryError')), if(empty(parameters('otlpEndpoint')), createObject(), createObject('telemetry', createObject('otlp', union(createObject('endpoint', parameters('otlpEndpoint'), 'temporality', parameters('otlpTemporality')), if(parameters('otlpHeadersEnabled'), createObject('headersSecret', 'telemetry/otlp-headers'), createObject()), if(empty(parameters('otlpResourceAttributes')), createObject(), createObject('resourceAttributes', parameters('otlpResourceAttributes'))))))))]",
+    "alertsWebhookValid": "[and(startsWith(parameters('alertsWebhookUrl'), 'https://'), not(contains(variables('malformedUrls'), parameters('alertsWebhookUrl'))))]",
+    "alertsEmailHostValid": "[and(and(not(contains(parameters('alertsEmailHost'), ':')), not(contains(parameters('alertsEmailHost'), '/'))), not(contains(parameters('alertsEmailHost'), ' ')))]",
+    "alertsEmailAddresses": "[map(concat(createArray(parameters('alertsEmailFrom')), parameters('alertsEmailTo')), lambda('a', createObject('name', if(contains(lambdaVariables('a'), ' <'), split(lambdaVariables('a'), ' <')[0], 'none'), 'local', split(if(contains(lambdaVariables('a'), ' <'), join(skip(split(lambdaVariables('a'), ' <'), 1), ' <'), lambdaVariables('a')), '@')[0], 'domain', join(skip(split(if(contains(lambdaVariables('a'), ' <'), join(skip(split(lambdaVariables('a'), ' <'), 1), ' <'), format('{0}>', lambdaVariables('a'))), '@'), 1), '@'))))]",
+    "alertsEmailBadAddresses": "[filter(variables('alertsEmailAddresses'), lambda('a', or(or(or(or(or(or(contains(format('.{0}.', lambdaVariables('a').local), '..'), contains(format('.{0}', replace(lambdaVariables('a').domain, '>', '.')), '..')), not(endsWith(lambdaVariables('a').domain, '>'))), contains(format(' {0} ', lambdaVariables('a').name), '  ')), not(empty(filter(range(0, length(lambdaVariables('a').name)), lambda('i', not(contains(format('{0}_ ', replace(variables('domainCharacters'), '.', '')), substring(lambdaVariables('a').name, lambdaVariables('i'), 1)))))))), not(empty(filter(range(0, length(lambdaVariables('a').local)), lambda('i', not(contains(format('{0}_%+''', variables('domainCharacters')), substring(lambdaVariables('a').local, lambdaVariables('i'), 1)))))))), not(empty(filter(range(0, length(lambdaVariables('a').domain)), lambda('i', not(contains(if(equals(lambdaVariables('i'), sub(length(lambdaVariables('a').domain), 1)), '>', variables('domainCharacters')), substring(lambdaVariables('a').domain, lambdaVariables('i'), 1))))))))))]",
+    "alertsError": "[if(and(not(empty(parameters('alertsWebhookUrl'))), not(variables('alertsWebhookValid'))), 'alertsWebhookUrl must be an https URL with a host name and an optional numeric port, without credentials, fragment or invalid percent escapes.', if(empty(parameters('alertsEmailHost')), if(or(or(not(empty(parameters('alertsEmailFrom'))), not(empty(parameters('alertsEmailTo')))), not(empty(parameters('alertsEmailUsername')))), 'alertsEmailFrom, alertsEmailTo and alertsEmailUsername need alertsEmailHost.', ''), if(not(variables('alertsEmailHostValid')), 'alertsEmailHost must be a host name without scheme or port.', if(empty(parameters('alertsEmailTo')), 'alertsEmailTo needs at least one address.', if(not(empty(variables('alertsEmailBadAddresses'))), 'alertsEmailFrom and each entry of alertsEmailTo must be one address such as ci@example.com or Spotlane <ci@example.com>.', '')))))]",
+    "alertsDestinations": "[union(if(parameters('alertsSlackEnabled'), createObject('slack', createObject('urlSecret', 'alerts/slack-webhook-url')), createObject()), if(empty(parameters('alertsWebhookUrl')), createObject(), createObject('webhook', createObject('url', parameters('alertsWebhookUrl'), 'signingSecret', 'alerts/webhook-signing-secret'))), if(empty(parameters('alertsEmailHost')), createObject(), createObject('email', union(createObject('host', parameters('alertsEmailHost'), 'port', parameters('alertsEmailPort'), 'from', parameters('alertsEmailFrom'), 'to', parameters('alertsEmailTo')), if(empty(parameters('alertsEmailUsername')), createObject(), createObject('username', parameters('alertsEmailUsername'), 'passwordSecret', 'alerts/smtp-password'))))))]",
+    "alertsConfig": "[if(not(empty(variables('alertsError'))), fail(variables('alertsError')), if(empty(variables('alertsDestinations')), createObject(), createObject('alerts', variables('alertsDestinations'))))]"
   },
   "resources": [
     {
@@ -765,6 +893,21 @@
           "buildkiteApiToken": {
             "value": "[parameters('buildkiteApiToken')]"
           },
+          "monitoringConfig": {
+            "value": "[union(variables('telemetryConfig'), variables('alertsConfig'))]"
+          },
+          "otlpHeaders": {
+            "value": "[parameters('otlpHeaders')]"
+          },
+          "alertsSlackWebhookUrl": {
+            "value": "[parameters('alertsSlackWebhookUrl')]"
+          },
+          "alertsWebhookSigningSecret": {
+            "value": "[parameters('alertsWebhookSigningSecret')]"
+          },
+          "alertsSmtpPassword": {
+            "value": "[parameters('alertsSmtpPassword')]"
+          },
           "keyMode": {
             "value": "[parameters('keyMode')]"
           },
@@ -842,7 +985,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.49.2.45890",
-              "templateHash": "9953390887852405081"
+              "templateHash": "7803861136245709944"
             }
           },
           "parameters": {
@@ -928,6 +1071,21 @@
             "buildkiteApiToken": {
               "type": "securestring"
             },
+            "monitoringConfig": {
+              "type": "object"
+            },
+            "otlpHeaders": {
+              "type": "securestring"
+            },
+            "alertsSlackWebhookUrl": {
+              "type": "securestring"
+            },
+            "alertsWebhookSigningSecret": {
+              "type": "securestring"
+            },
+            "alertsSmtpPassword": {
+              "type": "securestring"
+            },
             "keyMode": {
               "type": "string"
             },
@@ -999,7 +1157,7 @@
             }
           },
           "variables": {
-            "$fxv#0": "#!/bin/bash\nset -euo pipefail\n\n: \"${VAULT:?}\"\n\ntries=10\n\nexists() {\n  local name=$1 out i\n  for ((i = 1; i <= tries; i++)); do\n    if out=$(az keyvault secret show --vault-name \"$VAULT\" --name \"$name\" --query id --output tsv 2>&1); then\n      return 0\n    fi\n    if grep -q 'SecretNotFound' <<<\"$out\"; then\n      return 1\n    fi\n    sleep 30\n  done\n  echo \"cannot read secret $name: $out\" >&2\n  exit 1\n}\n\nput() {\n  local name=$1 value=$2 f i\n  f=$(mktemp)\n  printf '%s' \"$value\" >\"$f\"\n  for ((i = 1; i <= tries; i++)); do\n    if az keyvault secret set --vault-name \"$VAULT\" --name \"$name\" --file \"$f\" --encoding utf-8 \\\n      --content-type 'text/plain; charset=utf-8' --output none 2>/dev/null; then\n      rm -f \"$f\"\n      echo \"set $name\"\n      return 0\n    fi\n    sleep 30\n  done\n  rm -f \"$f\"\n  echo \"cannot set secret $name\" >&2\n  exit 1\n}\n\nensure_random() {\n  if ! exists \"$1\"; then\n    put \"$1\" \"$(head -c 48 /dev/urandom | base64 | tr -d '\\n')\"\n  fi\n}\n\nensure_value() {\n  if [[ -n \"$2\" ]]; then\n    put \"$1\" \"$2\"\n  elif ! exists \"$1\"; then\n    put \"$1\" \"REPLACE_ME\"\n  fi\n}\n\nif [[ \"${GENERATE_KEYS:-true}\" == \"true\" ]]; then\n  ensure_random token-2dkey\n  ensure_random internal-2dkey\n  ensure_random auth-2fadmin-2dtoken\n  ensure_random auth-2fsession-2dkeys\nfi\n\nif [[ \"${OIDC_CLIENT_SECRET_ENABLED:-false}\" == \"true\" ]]; then\n  ensure_value auth-2foidc-2dclient-2dsecret \"${OIDC_CLIENT_SECRET:-}\"\nfi\n\nif [[ \"${GITHUB_ENABLED:-false}\" == \"true\" ]]; then\n  ensure_value github-2fprivate-2dkey \"${GITHUB_PRIVATE_KEY:-}\"\n  ensure_value github-2fwebhook-2dsecret \"${GITHUB_WEBHOOK_SECRET:-}\"\nfi\n\nif [[ \"${GITLAB_ENABLED:-false}\" == \"true\" ]]; then\n  ensure_value gitlab-2fapi-2dtoken \"${GITLAB_API_TOKEN:-}\"\n  ensure_value gitlab-2fwebhook-2dsecret \"${GITLAB_WEBHOOK_SECRET:-}\"\nfi\n\nif [[ \"${BUILDKITE_ENABLED:-false}\" == \"true\" ]]; then\n  ensure_value buildkite-2fwebhook-2dsecret \"${BUILDKITE_WEBHOOK_SECRET:-}\"\n  ensure_value buildkite-2fagent-2dtoken \"${BUILDKITE_AGENT_TOKEN:-}\"\n  ensure_value buildkite-2fapi-2dtoken \"${BUILDKITE_API_TOKEN:-}\"\nfi\n\necho '{}' >\"$AZ_SCRIPTS_OUTPUT_PATH\"\n",
+            "$fxv#0": "#!/bin/bash\nset -euo pipefail\n\n: \"${VAULT:?}\"\n\ntries=10\n\nexists() {\n  local name=$1 out i\n  for ((i = 1; i <= tries; i++)); do\n    if out=$(az keyvault secret show --vault-name \"$VAULT\" --name \"$name\" --query id --output tsv 2>&1); then\n      return 0\n    fi\n    if grep -q 'SecretNotFound' <<<\"$out\"; then\n      return 1\n    fi\n    sleep 30\n  done\n  echo \"cannot read secret $name: $out\" >&2\n  exit 1\n}\n\nput() {\n  local name=$1 value=$2 f i\n  f=$(mktemp)\n  printf '%s' \"$value\" >\"$f\"\n  for ((i = 1; i <= tries; i++)); do\n    if az keyvault secret set --vault-name \"$VAULT\" --name \"$name\" --file \"$f\" --encoding utf-8 \\\n      --content-type 'text/plain; charset=utf-8' --output none 2>/dev/null; then\n      rm -f \"$f\"\n      echo \"set $name\"\n      return 0\n    fi\n    sleep 30\n  done\n  rm -f \"$f\"\n  echo \"cannot set secret $name\" >&2\n  exit 1\n}\n\nensure_random() {\n  if ! exists \"$1\"; then\n    put \"$1\" \"$(head -c 48 /dev/urandom | base64 | tr -d '\\n')\"\n  fi\n}\n\nensure_value() {\n  if [[ -n \"$2\" ]]; then\n    put \"$1\" \"$2\"\n  elif ! exists \"$1\"; then\n    put \"$1\" \"REPLACE_ME\"\n  fi\n}\n\nif [[ \"${GENERATE_KEYS:-true}\" == \"true\" ]]; then\n  ensure_random token-2dkey\n  ensure_random internal-2dkey\n  ensure_random auth-2fadmin-2dtoken\n  ensure_random auth-2fsession-2dkeys\nfi\n\nif [[ \"${OIDC_CLIENT_SECRET_ENABLED:-false}\" == \"true\" ]]; then\n  ensure_value auth-2foidc-2dclient-2dsecret \"${OIDC_CLIENT_SECRET:-}\"\nfi\n\nif [[ \"${GITHUB_ENABLED:-false}\" == \"true\" ]]; then\n  ensure_value github-2fprivate-2dkey \"${GITHUB_PRIVATE_KEY:-}\"\n  ensure_value github-2fwebhook-2dsecret \"${GITHUB_WEBHOOK_SECRET:-}\"\nfi\n\nif [[ \"${GITLAB_ENABLED:-false}\" == \"true\" ]]; then\n  ensure_value gitlab-2fapi-2dtoken \"${GITLAB_API_TOKEN:-}\"\n  ensure_value gitlab-2fwebhook-2dsecret \"${GITLAB_WEBHOOK_SECRET:-}\"\nfi\n\nif [[ \"${BUILDKITE_ENABLED:-false}\" == \"true\" ]]; then\n  ensure_value buildkite-2fwebhook-2dsecret \"${BUILDKITE_WEBHOOK_SECRET:-}\"\n  ensure_value buildkite-2fagent-2dtoken \"${BUILDKITE_AGENT_TOKEN:-}\"\n  ensure_value buildkite-2fapi-2dtoken \"${BUILDKITE_API_TOKEN:-}\"\nfi\n\nif [[ \"${OTLP_HEADERS_ENABLED:-false}\" == \"true\" ]]; then\n  ensure_value telemetry-2fotlp-2dheaders \"${OTLP_HEADERS:-}\"\nfi\n\nif [[ \"${ALERTS_SLACK_WEBHOOK_URL_ENABLED:-false}\" == \"true\" ]]; then\n  ensure_value alerts-2fslack-2dwebhook-2durl \"${ALERTS_SLACK_WEBHOOK_URL:-}\"\nfi\n\nif [[ \"${ALERTS_WEBHOOK_SIGNING_SECRET_ENABLED:-false}\" == \"true\" ]]; then\n  ensure_value alerts-2fwebhook-2dsigning-2dsecret \"${ALERTS_WEBHOOK_SIGNING_SECRET:-}\"\nfi\n\nif [[ \"${ALERTS_SMTP_PASSWORD_ENABLED:-false}\" == \"true\" ]]; then\n  ensure_value alerts-2fsmtp-2dpassword \"${ALERTS_SMTP_PASSWORD:-}\"\nfi\n\necho '{}' >\"$AZ_SCRIPTS_OUTPUT_PATH\"\n",
             "names": {
               "serverIdentity": "[format('{0}-server-id', parameters('prefix'))]",
               "bootstrapIdentity": "[format('{0}-bootstrap-id', parameters('prefix'))]",
@@ -1029,13 +1187,19 @@
             "gitlabEnabled": "[not(empty(parameters('gitlabBaseUrl')))]",
             "oidcEnabled": "[not(empty(parameters('oidcIssuer')))]",
             "hasOidcClientSecret": "[and(variables('oidcEnabled'), parameters('oidcConfidentialClient'))]",
+            "otlpHeadersEnabled": "[not(equals(tryGet(tryGet(parameters('monitoringConfig'), 'telemetry', 'otlp'), 'headersSecret'), null()))]",
+            "alertsSlackEnabled": "[not(equals(tryGet(tryGet(parameters('monitoringConfig'), 'alerts'), 'slack'), null()))]",
+            "alertsWebhookEnabled": "[not(equals(tryGet(tryGet(parameters('monitoringConfig'), 'alerts'), 'webhook'), null()))]",
+            "alertsSmtpAuthEnabled": "[not(equals(tryGet(tryGet(tryGet(parameters('monitoringConfig'), 'alerts'), 'email'), 'passwordSecret'), null()))]",
             "secretNames": {
               "adminToken": "auth-2fadmin-2dtoken",
               "sessionKeys": "auth-2fsession-2dkeys",
               "oidcClientSecret": "auth-2foidc-2dclient-2dsecret"
             },
             "ciSecretNames": "[concat(if(variables('githubEnabled'), createArray('github-2fprivate-2dkey', 'github-2fwebhook-2dsecret'), createArray()), if(variables('gitlabEnabled'), createArray('gitlab-2fapi-2dtoken', 'gitlab-2fwebhook-2dsecret'), createArray()), if(parameters('buildkiteEnabled'), createArray('buildkite-2fwebhook-2dsecret', 'buildkite-2fagent-2dtoken', 'buildkite-2fapi-2dtoken'), createArray()))]",
-            "writableSecretNames": "[if(equals(parameters('keyMode'), 'script'), concat(createArray(variables('secretNames').sessionKeys), variables('ciSecretNames')), if(empty(parameters('sessionKey')), createArray(), createArray(variables('secretNames').sessionKeys)))]",
+            "monitoringSecretNames": "[concat(if(variables('otlpHeadersEnabled'), createArray('telemetry-2fotlp-2dheaders'), createArray()), if(variables('alertsSlackEnabled'), createArray('alerts-2fslack-2dwebhook-2durl'), createArray()), if(variables('alertsWebhookEnabled'), createArray('alerts-2fwebhook-2dsigning-2dsecret'), createArray()), if(variables('alertsSmtpAuthEnabled'), createArray('alerts-2fsmtp-2dpassword'), createArray()))]",
+            "providedMonitoringSecretNames": "[concat(if(and(variables('otlpHeadersEnabled'), not(empty(parameters('otlpHeaders')))), createArray('telemetry-2fotlp-2dheaders'), createArray()), if(and(variables('alertsSlackEnabled'), not(empty(parameters('alertsSlackWebhookUrl')))), createArray('alerts-2fslack-2dwebhook-2durl'), createArray()), if(and(variables('alertsWebhookEnabled'), not(empty(parameters('alertsWebhookSigningSecret')))), createArray('alerts-2fwebhook-2dsigning-2dsecret'), createArray()), if(and(variables('alertsSmtpAuthEnabled'), not(empty(parameters('alertsSmtpPassword')))), createArray('alerts-2fsmtp-2dpassword'), createArray()))]",
+            "writableSecretNames": "[if(equals(parameters('keyMode'), 'script'), concat(createArray(variables('secretNames').sessionKeys), variables('ciSecretNames'), variables('monitoringSecretNames')), concat(if(empty(parameters('sessionKey')), createArray(), createArray(variables('secretNames').sessionKeys)), variables('providedMonitoringSecretNames')))]",
             "useRegistry": "[not(empty(parameters('registryServer')))]",
             "useCa": "[not(empty(parameters('azureCaPem')))]",
             "images": "[union(if(empty(parameters('runnerImageX64')), createObject(), createObject('ubuntu24-full-x64', createObject('azure', parameters('runnerImageX64')))), if(empty(parameters('runnerImageArm64')), createObject(), createObject('ubuntu24-full-arm64', createObject('azure', parameters('runnerImageArm64')))), parameters('runnerExtraImages'))]",
@@ -1355,6 +1519,58 @@
               ]
             },
             {
+              "condition": "[and(and(equals(parameters('keyMode'), 'provided'), variables('otlpHeadersEnabled')), not(empty(parameters('otlpHeaders'))))]",
+              "type": "Microsoft.KeyVault/vaults/secrets",
+              "apiVersion": "2024-11-01",
+              "name": "[format('{0}/{1}', variables('names').keyVault, 'telemetry-2fotlp-2dheaders')]",
+              "properties": {
+                "value": "[parameters('otlpHeaders')]",
+                "contentType": "text/plain; charset=utf-8"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault)]"
+              ]
+            },
+            {
+              "condition": "[and(and(equals(parameters('keyMode'), 'provided'), variables('alertsSlackEnabled')), not(empty(parameters('alertsSlackWebhookUrl'))))]",
+              "type": "Microsoft.KeyVault/vaults/secrets",
+              "apiVersion": "2024-11-01",
+              "name": "[format('{0}/{1}', variables('names').keyVault, 'alerts-2fslack-2dwebhook-2durl')]",
+              "properties": {
+                "value": "[parameters('alertsSlackWebhookUrl')]",
+                "contentType": "text/plain; charset=utf-8"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault)]"
+              ]
+            },
+            {
+              "condition": "[and(and(equals(parameters('keyMode'), 'provided'), variables('alertsWebhookEnabled')), not(empty(parameters('alertsWebhookSigningSecret'))))]",
+              "type": "Microsoft.KeyVault/vaults/secrets",
+              "apiVersion": "2024-11-01",
+              "name": "[format('{0}/{1}', variables('names').keyVault, 'alerts-2fwebhook-2dsigning-2dsecret')]",
+              "properties": {
+                "value": "[parameters('alertsWebhookSigningSecret')]",
+                "contentType": "text/plain; charset=utf-8"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault)]"
+              ]
+            },
+            {
+              "condition": "[and(and(equals(parameters('keyMode'), 'provided'), variables('alertsSmtpAuthEnabled')), not(empty(parameters('alertsSmtpPassword'))))]",
+              "type": "Microsoft.KeyVault/vaults/secrets",
+              "apiVersion": "2024-11-01",
+              "name": "[format('{0}/{1}', variables('names').keyVault, 'alerts-2fsmtp-2dpassword')]",
+              "properties": {
+                "value": "[parameters('alertsSmtpPassword')]",
+                "contentType": "text/plain; charset=utf-8"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault)]"
+              ]
+            },
+            {
               "type": "Microsoft.Authorization/roleDefinitions",
               "apiVersion": "2022-04-01",
               "name": "[guid(resourceGroup().id, 'spotlane-secret-writer')]",
@@ -1393,6 +1609,10 @@
               },
               "dependsOn": [
                 "[resourceId('Microsoft.Resources/deploymentScripts', format('{0}-bootstrap-secrets', parameters('prefix')))]",
+                "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, 'alerts-2fslack-2dwebhook-2durl')]",
+                "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, 'alerts-2fsmtp-2dpassword')]",
+                "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, 'alerts-2fwebhook-2dsigning-2dsecret')]",
+                "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, 'telemetry-2fotlp-2dheaders')]",
                 "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, variables('secretNames').sessionKeys)]",
                 "[resourceId('Microsoft.Authorization/roleDefinitions', guid(resourceGroup().id, 'spotlane-secret-writer'))]",
                 "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity)]",
@@ -1580,7 +1800,7 @@
                 "cleanupPreference": "OnSuccess",
                 "timeout": "PT30M",
                 "scriptContent": "[variables('$fxv#0')]",
-                "environmentVariables": "[concat(createArray(createObject('name', 'VAULT', 'value', variables('names').keyVault), createObject('name', 'GENERATE_KEYS', 'value', 'true'), createObject('name', 'GITHUB_ENABLED', 'value', if(variables('githubEnabled'), 'true', 'false')), createObject('name', 'GITLAB_ENABLED', 'value', if(variables('gitlabEnabled'), 'true', 'false')), createObject('name', 'BUILDKITE_ENABLED', 'value', if(parameters('buildkiteEnabled'), 'true', 'false')), createObject('name', 'OIDC_CLIENT_SECRET_ENABLED', 'value', if(variables('hasOidcClientSecret'), 'true', 'false'))), filter(createArray(createObject('name', 'GITHUB_PRIVATE_KEY', 'secureValue', parameters('githubPrivateKey')), createObject('name', 'GITHUB_WEBHOOK_SECRET', 'secureValue', parameters('githubWebhookSecret')), createObject('name', 'GITLAB_API_TOKEN', 'secureValue', parameters('gitlabApiToken')), createObject('name', 'GITLAB_WEBHOOK_SECRET', 'secureValue', parameters('gitlabWebhookSecret')), createObject('name', 'BUILDKITE_WEBHOOK_SECRET', 'secureValue', parameters('buildkiteWebhookSecret')), createObject('name', 'BUILDKITE_AGENT_TOKEN', 'secureValue', parameters('buildkiteAgentToken')), createObject('name', 'BUILDKITE_API_TOKEN', 'secureValue', parameters('buildkiteApiToken')), createObject('name', 'OIDC_CLIENT_SECRET', 'secureValue', parameters('oidcClientSecret'))), lambda('e', not(empty(lambdaVariables('e').secureValue)))))]"
+                "environmentVariables": "[concat(createArray(createObject('name', 'VAULT', 'value', variables('names').keyVault), createObject('name', 'GENERATE_KEYS', 'value', 'true'), createObject('name', 'GITHUB_ENABLED', 'value', if(variables('githubEnabled'), 'true', 'false')), createObject('name', 'GITLAB_ENABLED', 'value', if(variables('gitlabEnabled'), 'true', 'false')), createObject('name', 'BUILDKITE_ENABLED', 'value', if(parameters('buildkiteEnabled'), 'true', 'false')), createObject('name', 'OIDC_CLIENT_SECRET_ENABLED', 'value', if(variables('hasOidcClientSecret'), 'true', 'false')), createObject('name', 'OTLP_HEADERS_ENABLED', 'value', if(variables('otlpHeadersEnabled'), 'true', 'false')), createObject('name', 'ALERTS_SLACK_WEBHOOK_URL_ENABLED', 'value', if(variables('alertsSlackEnabled'), 'true', 'false')), createObject('name', 'ALERTS_WEBHOOK_SIGNING_SECRET_ENABLED', 'value', if(variables('alertsWebhookEnabled'), 'true', 'false')), createObject('name', 'ALERTS_SMTP_PASSWORD_ENABLED', 'value', if(variables('alertsSmtpAuthEnabled'), 'true', 'false'))), filter(createArray(createObject('name', 'GITHUB_PRIVATE_KEY', 'secureValue', parameters('githubPrivateKey')), createObject('name', 'GITHUB_WEBHOOK_SECRET', 'secureValue', parameters('githubWebhookSecret')), createObject('name', 'GITLAB_API_TOKEN', 'secureValue', parameters('gitlabApiToken')), createObject('name', 'GITLAB_WEBHOOK_SECRET', 'secureValue', parameters('gitlabWebhookSecret')), createObject('name', 'BUILDKITE_WEBHOOK_SECRET', 'secureValue', parameters('buildkiteWebhookSecret')), createObject('name', 'BUILDKITE_AGENT_TOKEN', 'secureValue', parameters('buildkiteAgentToken')), createObject('name', 'BUILDKITE_API_TOKEN', 'secureValue', parameters('buildkiteApiToken')), createObject('name', 'OIDC_CLIENT_SECRET', 'secureValue', parameters('oidcClientSecret')), createObject('name', 'OTLP_HEADERS', 'secureValue', parameters('otlpHeaders')), createObject('name', 'ALERTS_SLACK_WEBHOOK_URL', 'secureValue', parameters('alertsSlackWebhookUrl')), createObject('name', 'ALERTS_WEBHOOK_SIGNING_SECRET', 'secureValue', parameters('alertsWebhookSigningSecret')), createObject('name', 'ALERTS_SMTP_PASSWORD', 'secureValue', parameters('alertsSmtpPassword'))), lambda('e', not(empty(lambdaVariables('e').secureValue)))))]"
               },
               "dependsOn": [
                 "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').bootstrapIdentity)]",
@@ -1628,7 +1848,7 @@
                     "transport": "auto",
                     "allowInsecure": false
                   },
-                  "secrets": "[concat(createArray(createObject('name', 'server-config', 'value', string(union(if(variables('cacheEnabled'), createObject('cache', createObject('retentionDays', parameters('cacheRetentionDays'), 'azure', createObject('blobServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.blob, 'container', variables('names').cacheContainer))), createObject()), createObject('controlPlaneURL', if(empty(parameters('controlPlaneUrl')), format('https://{0}.{1}', variables('names').app, reference(resourceId('Microsoft.App/managedEnvironments', variables('names').environment), '2025-01-01').defaultDomain), parameters('controlPlaneUrl')), 'platform', createObject('kind', 'azure', 'azure', createObject('cosmosEndpoint', reference(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), '2024-11-15').documentEndpoint, 'cosmosDatabase', variables('names').database, 'queueServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.queue, 'queueName', variables('names').queue, 'keyVaultURL', reference(resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault), '2024-11-01').vaultUri, 'blobServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.blob, 'blobContainer', variables('names').blobContainer)), 'clouds', createObject('azure', createObject('regions', createArray(parameters('runnerLocation')), 'subscriptionID', subscription().subscriptionId, 'resourceGroup', parameters('runnerResourceGroupName'), 'networks', createObject(format('{0}', parameters('runnerLocation')), createObject('subnetID', parameters('runnerSubnetId'))), 'sshPublicKey', parameters('runnerSshPublicKey'), 'osDiskType', parameters('runnerOsDiskType'))), 'ci', variables('ci'), 'identity', union(createObject('azureSubscriptions', createArray(subscription().subscriptionId)), if(variables('useCa'), createObject('azureCAFile', '/etc/spotlane/azure-ca.pem'), createObject())), 'auth', variables('auth'), 'images', variables('images'), 'scheduler', createObject('defaultOrg', parameters('defaultOrg'))))))), if(variables('useCa'), createArray(createObject('name', 'azure-ca', 'value', parameters('azureCaPem'))), createArray()), if(variables('useRegistry'), createArray(createObject('name', 'registry-password', 'value', parameters('registryPassword'))), createArray()))]",
+                  "secrets": "[concat(createArray(createObject('name', 'server-config', 'value', string(union(if(variables('cacheEnabled'), createObject('cache', createObject('retentionDays', parameters('cacheRetentionDays'), 'azure', createObject('blobServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.blob, 'container', variables('names').cacheContainer))), createObject()), parameters('monitoringConfig'), createObject('controlPlaneURL', if(empty(parameters('controlPlaneUrl')), format('https://{0}.{1}', variables('names').app, reference(resourceId('Microsoft.App/managedEnvironments', variables('names').environment), '2025-01-01').defaultDomain), parameters('controlPlaneUrl')), 'platform', createObject('kind', 'azure', 'azure', createObject('cosmosEndpoint', reference(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), '2024-11-15').documentEndpoint, 'cosmosDatabase', variables('names').database, 'queueServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.queue, 'queueName', variables('names').queue, 'keyVaultURL', reference(resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault), '2024-11-01').vaultUri, 'blobServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.blob, 'blobContainer', variables('names').blobContainer)), 'clouds', createObject('azure', createObject('regions', createArray(parameters('runnerLocation')), 'subscriptionID', subscription().subscriptionId, 'resourceGroup', parameters('runnerResourceGroupName'), 'networks', createObject(format('{0}', parameters('runnerLocation')), createObject('subnetID', parameters('runnerSubnetId'))), 'sshPublicKey', parameters('runnerSshPublicKey'), 'osDiskType', parameters('runnerOsDiskType'))), 'ci', variables('ci'), 'identity', union(createObject('azureSubscriptions', createArray(subscription().subscriptionId)), if(variables('useCa'), createObject('azureCAFile', '/etc/spotlane/azure-ca.pem'), createObject())), 'auth', variables('auth'), 'images', variables('images'), 'scheduler', createObject('defaultOrg', parameters('defaultOrg'))))))), if(variables('useCa'), createArray(createObject('name', 'azure-ca', 'value', parameters('azureCaPem'))), createArray()), if(variables('useRegistry'), createArray(createObject('name', 'registry-password', 'value', parameters('registryPassword'))), createArray()))]",
                   "registries": "[variables('registries')]"
                 },
                 "template": {
@@ -1637,16 +1857,7 @@
                     {
                       "name": "server",
                       "image": "[parameters('serverImage')]",
-                      "env": [
-                        {
-                          "name": "AZURE_CLIENT_ID",
-                          "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), '2023-01-31').clientId]"
-                        },
-                        {
-                          "name": "SPOTLANE_SERVER_CONFIG",
-                          "value": "/etc/spotlane/server.yaml"
-                        }
-                      ],
+                      "env": "[concat(createArray(createObject('name', 'AZURE_CLIENT_ID', 'value', reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity), '2023-01-31').clientId), createObject('name', 'SPOTLANE_SERVER_CONFIG', 'value', '/etc/spotlane/server.yaml')), if(empty(parameters('monitoringConfig')), createArray(), createArray(createObject('name', 'SPOTLANE_CONFIG_REVISION', 'value', uniqueString(string(parameters('monitoringConfig')))))))]",
                       "resources": {
                         "cpu": "[json('0.25')]",
                         "memory": "0.5Gi"
@@ -1709,8 +1920,12 @@
                 "[resourceId('Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments', variables('names').cosmos, guid(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), resourceId('Microsoft.DocumentDB/databaseAccounts/sqlRoleDefinitions', variables('names').cosmos, guid(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), 'spotlane-server-data')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('names').serverIdentity)))]",
                 "[resourceId('Microsoft.App/managedEnvironments', variables('names').environment)]",
                 "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, variables('secretNames').adminToken)]",
+                "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, 'alerts-2fslack-2dwebhook-2durl')]",
+                "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, 'alerts-2fsmtp-2dpassword')]",
+                "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, 'alerts-2fwebhook-2dsigning-2dsecret')]",
                 "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, 'internal-2dkey')]",
                 "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, variables('secretNames').oidcClientSecret)]",
+                "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, 'telemetry-2fotlp-2dheaders')]",
                 "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, variables('secretNames').sessionKeys)]",
                 "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('names').keyVault, 'token-2dkey')]",
                 "queueRoles",
@@ -1745,7 +1960,7 @@
                   },
                   "replicaTimeout": 55,
                   "replicaRetryLimit": 0,
-                  "secrets": "[concat(createArray(createObject('name', 'server-config', 'value', string(union(if(variables('cacheEnabled'), createObject('cache', createObject('retentionDays', parameters('cacheRetentionDays'), 'azure', createObject('blobServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.blob, 'container', variables('names').cacheContainer))), createObject()), createObject('controlPlaneURL', if(empty(parameters('controlPlaneUrl')), format('https://{0}.{1}', variables('names').app, reference(resourceId('Microsoft.App/managedEnvironments', variables('names').environment), '2025-01-01').defaultDomain), parameters('controlPlaneUrl')), 'platform', createObject('kind', 'azure', 'azure', createObject('cosmosEndpoint', reference(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), '2024-11-15').documentEndpoint, 'cosmosDatabase', variables('names').database, 'queueServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.queue, 'queueName', variables('names').queue, 'keyVaultURL', reference(resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault), '2024-11-01').vaultUri, 'blobServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.blob, 'blobContainer', variables('names').blobContainer)), 'clouds', createObject('azure', createObject('regions', createArray(parameters('runnerLocation')), 'subscriptionID', subscription().subscriptionId, 'resourceGroup', parameters('runnerResourceGroupName'), 'networks', createObject(format('{0}', parameters('runnerLocation')), createObject('subnetID', parameters('runnerSubnetId'))), 'sshPublicKey', parameters('runnerSshPublicKey'), 'osDiskType', parameters('runnerOsDiskType'))), 'ci', variables('ci'), 'identity', union(createObject('azureSubscriptions', createArray(subscription().subscriptionId)), if(variables('useCa'), createObject('azureCAFile', '/etc/spotlane/azure-ca.pem'), createObject())), 'auth', variables('auth'), 'images', variables('images'), 'scheduler', createObject('defaultOrg', parameters('defaultOrg'))))))), if(variables('useCa'), createArray(createObject('name', 'azure-ca', 'value', parameters('azureCaPem'))), createArray()), if(variables('useRegistry'), createArray(createObject('name', 'registry-password', 'value', parameters('registryPassword'))), createArray()))]",
+                  "secrets": "[concat(createArray(createObject('name', 'server-config', 'value', string(union(if(variables('cacheEnabled'), createObject('cache', createObject('retentionDays', parameters('cacheRetentionDays'), 'azure', createObject('blobServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.blob, 'container', variables('names').cacheContainer))), createObject()), parameters('monitoringConfig'), createObject('controlPlaneURL', if(empty(parameters('controlPlaneUrl')), format('https://{0}.{1}', variables('names').app, reference(resourceId('Microsoft.App/managedEnvironments', variables('names').environment), '2025-01-01').defaultDomain), parameters('controlPlaneUrl')), 'platform', createObject('kind', 'azure', 'azure', createObject('cosmosEndpoint', reference(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('names').cosmos), '2024-11-15').documentEndpoint, 'cosmosDatabase', variables('names').database, 'queueServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.queue, 'queueName', variables('names').queue, 'keyVaultURL', reference(resourceId('Microsoft.KeyVault/vaults', variables('names').keyVault), '2024-11-01').vaultUri, 'blobServiceURL', reference(resourceId('Microsoft.Storage/storageAccounts', variables('names').storage), '2024-01-01').primaryEndpoints.blob, 'blobContainer', variables('names').blobContainer)), 'clouds', createObject('azure', createObject('regions', createArray(parameters('runnerLocation')), 'subscriptionID', subscription().subscriptionId, 'resourceGroup', parameters('runnerResourceGroupName'), 'networks', createObject(format('{0}', parameters('runnerLocation')), createObject('subnetID', parameters('runnerSubnetId'))), 'sshPublicKey', parameters('runnerSshPublicKey'), 'osDiskType', parameters('runnerOsDiskType'))), 'ci', variables('ci'), 'identity', union(createObject('azureSubscriptions', createArray(subscription().subscriptionId)), if(variables('useCa'), createObject('azureCAFile', '/etc/spotlane/azure-ca.pem'), createObject())), 'auth', variables('auth'), 'images', variables('images'), 'scheduler', createObject('defaultOrg', parameters('defaultOrg'))))))), if(variables('useCa'), createArray(createObject('name', 'azure-ca', 'value', parameters('azureCaPem'))), createArray()), if(variables('useRegistry'), createArray(createObject('name', 'registry-password', 'value', parameters('registryPassword'))), createArray()))]",
                   "registries": "[variables('registries')]"
                 },
                 "template": {

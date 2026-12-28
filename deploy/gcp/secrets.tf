@@ -28,12 +28,29 @@ locals {
     local.has_oidc_client_secret ? { (local.oidc_client_secret_name) = "${local.secret_prefix}auth_2Foidc-client-secret" } : {},
   )
 
+  monitoring_secret_ids = merge(
+    local.has_otlp_headers ? { "telemetry/otlp-headers" = "${local.secret_prefix}telemetry_2Fotlp-headers" } : {},
+    var.alerts_slack ? { "alerts/slack-webhook-url" = "${local.secret_prefix}alerts_2Fslack-webhook-url" } : {},
+    var.alerts_webhook_url != null ? { "alerts/webhook-signing-secret" = "${local.secret_prefix}alerts_2Fwebhook-signing-secret" } : {},
+    local.has_smtp_password ? { "alerts/smtp-password" = "${local.secret_prefix}alerts_2Fsmtp-password" } : {},
+  )
+
+  monitoring_secret_versions = {
+    for k, v in {
+      OTLP_HEADERS                  = local.has_otlp_headers ? var.otlp_headers_version : 0
+      ALERTS_SLACK_WEBHOOK_URL      = var.alerts_slack ? var.alerts_slack_webhook_url_version : 0
+      ALERTS_WEBHOOK_SIGNING_SECRET = var.alerts_webhook_url != null ? var.alerts_webhook_signing_secret_version : 0
+      ALERTS_SMTP_PASSWORD          = local.has_smtp_password ? var.alerts_smtp_password_version : 0
+    } : k => v if v > 0
+  }
+
   writable_secret_ids = merge(
     { "auth/session-keys" = local.auth_secret_ids["auth/session-keys"] },
     local.ci_secret_ids,
+    local.monitoring_secret_ids,
   )
 
-  runtime_secret_ids = merge(local.key_secret_ids, local.ci_secret_ids, local.auth_secret_ids)
+  runtime_secret_ids = merge(local.key_secret_ids, local.ci_secret_ids, local.auth_secret_ids, local.monitoring_secret_ids)
 }
 
 resource "google_secret_manager_secret" "runtime" {
@@ -196,6 +213,38 @@ resource "google_secret_manager_secret_version" "buildkite_api_token" {
   secret                 = google_secret_manager_secret.runtime["buildkite/api-token"].id
   secret_data_wo         = var.buildkite_api_token
   secret_data_wo_version = var.buildkite_api_token_version
+}
+
+resource "google_secret_manager_secret_version" "otlp_headers" {
+  count = local.has_otlp_headers && var.otlp_headers_version > 0 ? 1 : 0
+
+  secret                 = google_secret_manager_secret.runtime["telemetry/otlp-headers"].id
+  secret_data_wo         = var.otlp_headers
+  secret_data_wo_version = var.otlp_headers_version
+}
+
+resource "google_secret_manager_secret_version" "alerts_slack_webhook_url" {
+  count = var.alerts_slack && var.alerts_slack_webhook_url_version > 0 ? 1 : 0
+
+  secret                 = google_secret_manager_secret.runtime["alerts/slack-webhook-url"].id
+  secret_data_wo         = var.alerts_slack_webhook_url
+  secret_data_wo_version = var.alerts_slack_webhook_url_version
+}
+
+resource "google_secret_manager_secret_version" "alerts_webhook_signing_secret" {
+  count = var.alerts_webhook_url != null && var.alerts_webhook_signing_secret_version > 0 ? 1 : 0
+
+  secret                 = google_secret_manager_secret.runtime["alerts/webhook-signing-secret"].id
+  secret_data_wo         = var.alerts_webhook_signing_secret
+  secret_data_wo_version = var.alerts_webhook_signing_secret_version
+}
+
+resource "google_secret_manager_secret_version" "alerts_smtp_password" {
+  count = local.has_smtp_password && var.alerts_smtp_password_version > 0 ? 1 : 0
+
+  secret                 = google_secret_manager_secret.runtime["alerts/smtp-password"].id
+  secret_data_wo         = var.alerts_smtp_password
+  secret_data_wo_version = var.alerts_smtp_password_version
 }
 
 resource "google_secret_manager_secret" "server_config" {

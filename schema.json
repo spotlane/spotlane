@@ -73,6 +73,48 @@
       "additionalProperties": {
         "$ref": "#/$defs/pool"
       }
+    },
+    "alerts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mute": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "job_not_started",
+              "job_interrupted",
+              "job_timeout",
+              "pool_failing",
+              "control_plane",
+              "budget"
+            ]
+          },
+          "description": "Alerts that are not sent. All are sent by default to the destinations set at install."
+        },
+        "dailyBudgetUsd": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Estimated runner spend per UTC day that triggers the budget alert; 0 turns it off. Jobs are never stopped."
+        },
+        "budgetThresholds": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "description": "Percentages of dailyBudgetUsd that each send one alert per day. Default 80 and 100."
+        },
+        "costReport": {
+          "enum": [
+            "daily",
+            "weekly",
+            "monthly"
+          ],
+          "description": "Send a spend summary at 00:05 UTC every day, every Monday or on the first of the month."
+        }
+      }
     }
   },
   "$defs": {

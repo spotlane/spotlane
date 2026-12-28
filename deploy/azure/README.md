@@ -98,6 +98,8 @@ auth: {adminTokenSecretName: auth/admin-token, sessionKeySecretName: auth/sessio
        issuer?, clientID?, clientSecretName?: auth/oidc-client-secret, allowedEmails?, allowedDomains?, allowedGroups?}
 images: {ubuntu24-full-x64: {azure: <runnerImageX64>}, ubuntu24-full-arm64: {azure: <runnerImageArm64>}}
 scheduler: {defaultOrg}
+telemetry?: {otlp: {endpoint, temporality, headersSecret?: telemetry/otlp-headers, resourceAttributes?}}
+alerts?: {slack?: {urlSecret}, webhook?: {url, signingSecret}, email?: {host, port, from, to, username?, passwordSecret?}}
 ```
 
 ### Key Vault secrets
@@ -119,6 +121,7 @@ Names are `EncodeSecretName()` of the server's logical names (`[a-z0-9]` kept, o
 | `auth/admin-token` | `auth-2fadmin-2dtoken` | generated (64 characters), or `adminToken` with `keyMode=provided` |
 | `auth/session-keys` | `auth-2fsession-2dkeys` | generated (base64 of 48 bytes), or `sessionKey` with `keyMode=provided`; rotated by the server |
 | `auth/oidc-client-secret` | `auth-2foidc-2dclient-2dsecret` | `oidcClientSecret` or placeholder; only with `oidcConfidentialClient=true` |
+| `telemetry/otlp-headers`, `alerts/…` | see [Metrics and alerts](#metrics-and-alerts) | parameter or placeholder; only for enabled features |
 
 **How keys are generated.** Bicep/ARM has no random-bytes function. `newGuid()` is the only
 non-deterministic function and "can only be used in the default value for a parameter"; it is
@@ -250,6 +253,13 @@ URL-encoded raw URL of `azuredeploy.json`.
 | `oidcIssuer`, `oidcClientId` | empty | Empty issuer = admin token only |
 | `oidcConfidentialClient`, `oidcClientSecret` | false, empty | Secure secret; empty keeps the stored value |
 | `oidcAllowedEmails`, `oidcAllowedDomains`, `oidcAllowedGroups` | `[]` | At least one with OIDC; a user must match every category that is set |
+| `otlpEndpoint`, `otlpTemporality` | empty, `cumulative` | OTLP/HTTP metrics receiver, and `cumulative` or `delta`. Empty sends no metrics. See [Metrics and alerts](#metrics-and-alerts) |
+| `otlpHeadersEnabled`, `otlpHeaders` | false, empty | Authentication headers of the receiver (needs `https`). Secure value; empty keeps the stored value |
+| `otlpResourceAttributes` | `{}` | Extra resource attributes on every metric; values must be strings |
+| `alertsSlackEnabled`, `alertsSlackWebhookUrl` | false, empty | Slack alerts. Secure URL; empty keeps the stored value |
+| `alertsWebhookUrl`, `alertsWebhookSigningSecret` | empty | `https` URL that receives signed alerts. Secure signing secret; empty keeps the stored value |
+| `alertsEmailHost`, `alertsEmailPort`, `alertsEmailFrom`, `alertsEmailTo` | empty, 587, empty, `[]` | Alert email; a host needs a sender and at least one recipient. Each address is `ci@example.com` or `Spotlane <ci@example.com>`, one per entry; the name may hold only letters, digits, `-`, `_` and single spaces |
+| `alertsEmailUsername`, `alertsSmtpPassword` | empty | SMTP sign-in; empty user name sends without authentication. Secure password; empty keeps the stored value |
 | `defaultOrg` | `default` | `scheduler.defaultOrg` |
 | `githubAppId`, `githubClientId` | 0, empty | 0 disables GitHub |
 | `gitlabBaseUrl` | empty | Empty disables GitLab |
@@ -277,6 +287,79 @@ URL-encoded raw URL of `azuredeploy.json`.
 | `enableTickJob` | true | Needs a server with `tick` |
 | `enableLogs` | true | Log Analytics workspace (30-day retention) |
 | `objectStorageCache`, `cacheRetentionDays` | true, 10 | Blob container for GitHub Actions jobs labelled `extras=s3-cache`, and the days before an entry expires. Needs `githubAppId`; free until a job uses it. Deploys the storage account's lifecycle policy (an account has only one) |
+
+## Metrics and alerts
+
+Both are off by default, and then `server.yaml` has no `telemetry` or `alerts` section. A server
+older than these settings refuses the sections at start, so upgrade the server image before (or
+together with) turning them on. Alert rules (daily budget, muted alerts, cost reports) are not
+installer settings: set them under `alerts:` in the organization's `spotlane.yml`.
+
+```bicep
+param otlpEndpoint = 'https://otlp.example.com'
+param otlpHeadersEnabled = true
+param otlpHeaders = readEnvironmentVariable('SPOTLANE_OTLP_HEADERS', '')
+param otlpResourceAttributes = { 'deployment.environment.name': 'prod' }
+param alertsSlackEnabled = true
+param alertsWebhookUrl = 'https://hooks.example.com/spotlane'
+param alertsEmailHost = 'smtp.example.com'
+param alertsEmailFrom = 'Spotlane <ci@example.com>'
+param alertsEmailTo = ['ops@example.com']
+param alertsEmailUsername = 'apikey'
+```
+
+Invalid combinations fail the deployment. The server reads these Key Vault secrets:
+
+| Secret | Key Vault name | Value | While unset |
+|---|---|---|---|
+| `telemetry/otlp-headers` | `telemetry-2fotlp-2dheaders` | one `Name=Value` header per line, or separated by commas. A comma or a percent sign inside a value must be percent-encoded (`%2C`, `%25`) | exports go out without headers |
+| `alerts/slack-webhook-url` | `alerts-2fslack-2dwebhook-2durl` | the [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) URL (`https://hooks.slack.com/…` or `https://hooks.slack-gov.com/…`) | Slack alerts fail |
+| `alerts/webhook-signing-secret` | `alerts-2fwebhook-2dsigning-2dsecret` | any random string, for example `openssl rand -hex 32`. `X-Spotlane-Alert-Signature` is then `v1=` and the hex HMAC-SHA256 of `<X-Spotlane-Alert-Timestamp>.<body>` | requests are sent unsigned |
+| `alerts/smtp-password` | `alerts-2fsmtp-2dpassword` | the SMTP password | email alerts fail |
+
+With `keyMode=script` each secret of an enabled feature is created, from its secure parameter
+(`otlpHeaders`, `alertsSlackWebhookUrl`, `alertsWebhookSigningSecret`, `alertsSmtpPassword`) or as a
+`REPLACE_ME` placeholder, which counts as unset. Enter or change the values on the dashboard's
+Settings page, signed in with the admin token, or with the CLI:
+
+```bash
+az keyvault secret set --vault-name <keyVaultName> --name telemetry-2fotlp-2dheaders --file headers.txt --encoding utf-8
+```
+
+With `keyMode=provided` a secret is created, and becomes writable from the Settings page, only when
+its parameter is passed; otherwise set it with the CLI. No restart is needed: alert secrets are read
+for every message, headers are cached for up to 5 minutes. Changing the other settings starts a new
+revision, because the template then changes `SPOTLANE_CONFIG_REVISION` on the app.
+
+**Backends.** Metrics go out once a minute with the tick as OTLP over HTTP (protobuf, gzip) to
+`<endpoint>/v1/metrics`; an endpoint that already ends in `/v1/metrics` is used as is.
+
+| Backend | Endpoint | Temporality | Headers secret |
+|---|---|---|---|
+| [Grafana Cloud](https://grafana.com/docs/grafana-cloud/send-data/otlp/send-data-otlp/) | `https://otlp-gateway-<region>.grafana.net/otlp` | `cumulative` | `Authorization=Basic <base64 of instance-id:token>` |
+| [Datadog](https://docs.datadoghq.com/opentelemetry/setup/otlp_ingest/metrics/) | `https://otlp.datadoghq.com` (use your site's host) | `delta` | `dd-api-key=<API key>` |
+
+Datadog accepts only delta sums and histograms: it answers a cumulative export with success and
+drops those metrics. Use `delta` for any backend with that rule, `cumulative` for
+Prometheus-style ones.
+
+**Network.** The tick job sends metrics and the server app sends alerts. Both run in a Container Apps
+environment without a custom VNet, which
+[reaches the internet](https://learn.microsoft.com/azure/container-apps/networking) whatever
+`runnerOutbound` is. If you put an egress firewall in front of the environment, allow the OTLP
+endpoint, `hooks.slack.com`, the alert webhook's host (all HTTPS) and the SMTP host on its port.
+Email always uses TLS: implicit on port 465, STARTTLS (required) on any other port.
+[Port 25 is not supported](https://learn.microsoft.com/troubleshoot/azure/virtual-network/troubleshoot-outbound-smtp-connectivity);
+use 587 or 465.
+
+`alertsWebhookUrl` is stored in plain text in the `server.yaml` secret and in the deployment's
+parameters, so do not put a token in it. Metrics need `enableTickJob=true`. URLs need a host name or
+an IPv4 address; IPv6 literals are rejected.
+
+**Turning a feature off keeps its secret.** The deployment is
+[incremental](https://learn.microsoft.com/azure/azure-resource-manager/templates/deployment-modes), so
+the Key Vault secret and its value stay, and turning the feature on again uses them. Delete the
+secret from the vault yourself if the value should be gone.
 
 ## Runner images
 
@@ -394,7 +477,7 @@ scale rule. Roles are derived from the calls in `internal/platform/azure` and `i
 | Blob container `cache` | Storage Blob Data Contributor (`ba92f5b4-…`) | `CacheBucket`, with `objectStorageCache` only. Runner VMs get a user delegation SAS for one blob, no role |
 | Storage account | Storage Blob Delegator (`db58b8e5-…`) | Get User Delegation Key for `PresignGet` (needs `generateUserDelegationKey` at account scope) |
 | Key Vault | Key Vault Secrets User (`4633458b-…`) | `Secrets.Get` |
-| Each writable secret: `auth-2fsession-2dkeys` and the enabled CI provider's two secrets | Custom "Spotlane secret writer": data action `Microsoft.KeyVault/vaults/secrets/setSecret/action` only | `Secrets.Put` (`SetSecret`, which adds a version): session-key rotation, setup wizard `POST /api/v1/setup/secrets` |
+| Each writable secret: `auth-2fsession-2dkeys` and the enabled CI provider's, metrics and alert secrets | Custom "Spotlane secret writer": data action `Microsoft.KeyVault/vaults/secrets/setSecret/action` only | `Secrets.Put` (`SetSecret`, which adds a version): session-key rotation, setup wizard and Settings page `POST /api/v1/setup/secrets` |
 | Runner resource group | Custom "Spotlane runner operator": `virtualMachines/{read,write,delete,start/action,deallocate/action,instanceView/read}`, `disks/{read,write,delete,beginGetAccess/action}`, `snapshots/{read,write,delete,beginGetAccess/action}`, `networkInterfaces/{read,write,delete,join/action}`, `virtualNetworks/subnets/join/action` | `Launch` (NIC, VM with implicit OS disk), `Terminate` (VM, NIC, disks), `ListManaged` (VM list), stopping and starting standbys of warm pools, sticky disk snapshots (`disks/beginGetAccess/action` is not granted: it only [returns a SAS URI](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/compute)) |
 | Compute Gallery `<prefix>_images` (`runnerImageBuild=true`) | Reader (`acdd72a7-…`) | VM create with a gallery image id reads the image definition and versions |
 | Subscription | Custom "Spotlane compute reader": `Microsoft.Compute/skus/read`, `Microsoft.Compute/locations/operations/read`, `Microsoft.Compute/locations/diskOperations/read`, `Microsoft.Network/locations/operations/read`, `Microsoft.Network/locations/operationResults/read` | Resource SKUs - List is subscription-scoped; long-running-operation status URLs live under `/subscriptions/<id>/providers/<RP>/locations/...` |
@@ -413,8 +496,8 @@ not recommended except for limited scenarios such as a secret shared between app
 at vault scope as recommended. A role assignment's scope is an existing resource ID, and the
 guide only shows assignments to secrets that were already created, so the template never assigns
 to a secret that may not exist: with `keyMode=script` the assignments depend on the deployment
-script that creates every secret first; with `keyMode=provided` only `auth-2fsession-2dkeys` gets
-the role, and only in a deployment that creates it (incremental mode keeps the assignment
+script that creates every secret first; with `keyMode=provided` only `auth-2fsession-2dkeys` and the
+metrics and alert secrets get the role, and only in a deployment that creates them (incremental mode keeps the assignment
 afterwards). CI secrets in `provided` mode are not created by the template, so the wizard cannot
 write them; set them with `az keyvault secret set`. The wizard also lists disabled providers'
 secret names as writable; writing those fails because the server cannot write them.
@@ -665,6 +748,10 @@ role definitions and the subscription-level assignment are not removed with the 
 - Runner image build: same Bicep CLI 0.49.2 build and lint, `bicep build-params example.bicepparam`
   OK; the release pin rewrite of `runnerImageBuilder` was checked to change one line in each file and
   keep `azuredeploy.json` equal to a build of the pinned `main.bicep`.
+- Metrics and alerts: same Bicep CLI 0.49.2 build and lint, no errors, no warnings.
+  `deploy/scripts/azure_test.go` evaluates `azuredeploy.json` for each feature and each rejected
+  input and runs `bootstrap-secrets.sh` against a fake `az`; `bicep snapshot` with every feature on,
+  with none and with an invalid endpoint gave the same results.
 - Not deployed, no what-if (no Azure credentials used).
 
 ## Open points
@@ -683,7 +770,7 @@ role definitions and the subscription-level assignment are not removed with the 
   Artifacts Publisher used by Packer's gallery capture and by version deletion, Packer needing
   nothing outside the build group (marketplace image reads are not scoped), and RBAC propagation
   before the first execution (the start script retries for 5 minutes; Packer itself does not).
-- The `fail()` guard for "no runner image" relies on ARM evaluating only the chosen `if` branch.
+- The `fail()` guards for "no runner image" and for metrics and alerts rely on ARM evaluating only the chosen `if` branch.
 
 ## Sources
 
@@ -708,6 +795,8 @@ role definitions and the subscription-level assignment are not removed with the 
 - [guid-newguid] https://learn.microsoft.com/dotnet/api/system.guid.newguid
 - [deployment-script] https://learn.microsoft.com/azure/azure-resource-manager/bicep/deployment-script-bicep
 - [deploy-button] https://learn.microsoft.com/azure/azure-resource-manager/templates/deploy-to-azure-button
+- Container Apps networking: https://learn.microsoft.com/azure/container-apps/networking
+- Outbound SMTP: https://learn.microsoft.com/troubleshoot/azure/virtual-network/troubleshoot-outbound-smtp-connectivity
 - [kv-rbac] https://learn.microsoft.com/azure/key-vault/general/rbac-guide (secret scope role assignment, scope recommendation)
 - [kv-permissions] https://learn.microsoft.com/azure/role-based-access-control/permissions/security (`Microsoft.KeyVault/vaults/secrets/setSecret/action`, `getSecret/action`)
 - [kv-set-secret] https://learn.microsoft.com/rest/api/keyvault/secrets/set-secret/set-secret ("If the named secret already exists, Azure Key Vault creates a new version")

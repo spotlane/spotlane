@@ -13,6 +13,10 @@ Metadata:
         Parameters: [CIProvider, GitHubAppId, GitLabBaseUrl]
       - Label: { default: "Sign-in (OIDC, optional)" }
         Parameters: [OidcIssuer, OidcClientId, OidcConfidentialClient, OidcAllowedEmails, OidcAllowedDomains, OidcAllowedGroups]
+      - Label: { default: "Metrics export (OpenTelemetry, optional)" }
+        Parameters: [OtlpEndpoint, OtlpTemporality, OtlpHeaders, OtlpResourceAttributes]
+      - Label: { default: "Alerts (optional)" }
+        Parameters: [AlertsSlack, AlertsWebhookUrl, AlertsEmailHost, AlertsEmailPort, AlertsEmailFrom, AlertsEmailTo, AlertsEmailUsername]
       - Label: { default: Runner VMs }
         Parameters: [RunnerImageArm64, RunnerImageX64, RunnerImageParameterPrefix, PricingRegion, CreateSpotServiceLinkedRole]
       - Label: { default: Runner images }
@@ -26,6 +30,10 @@ Metadata:
       ExistingPrivateSubnetMap: { default: "Existing private subnets for private=true jobs (az=subnet-id,...)" }
       CreatePrivateSubnets: { default: "Add private subnets and a NAT gateway for private=true jobs" }
       OidcIssuer: { default: "OIDC issuer URL; empty means admin token only" }
+      OtlpEndpoint: { default: "OTLP/HTTP endpoint for metrics; empty sends none" }
+      AlertsSlack: { default: "Send alerts to a Slack incoming webhook" }
+      AlertsWebhookUrl: { default: "Send alerts to this signed webhook URL; empty disables it" }
+      AlertsEmailHost: { default: "Send alerts by email through this SMTP host; empty disables it" }
       RunnerImageBuild: { default: "Build runner images in this account (on install, upgrade and schedule)" }
       RunnerImageBuildSubnetId: { default: "Override: subnet for the image build VM; required with ExistingSubnetMap" }
 
@@ -118,6 +126,69 @@ Parameters:
     Default: ""
     Description: Comma-separated values of the groups claim allowed to sign in (case-sensitive, no spaces around commas).
     AllowedPattern: '^$|^[^\s,"\\]([^,"\\]*[^\s,"\\])?(,[^\s,"\\]([^,"\\]*[^\s,"\\])?)*$'
+  OtlpEndpoint:
+    Type: String
+    Default: ""
+    MaxLength: 256
+    Description: Base URL of an OTLP/HTTP metrics receiver, https only, without credentials or query. Empty sends no metrics.
+    AllowedPattern: '^$|^https://[A-Za-z0-9._-]+(:[0-9]{1,5})?(/([^\s"\\?#%]|%[0-9A-Fa-f]{2})*)?$'
+  OtlpTemporality:
+    Type: String
+    Default: cumulative
+    AllowedValues: [cumulative, delta]
+    Description: Metric temporality the receiver expects. Ignored without OtlpEndpoint.
+  OtlpHeaders:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: true creates the <stack>/telemetry/otlp-headers placeholder for the receiver's authentication headers; false sends none. Needs OtlpEndpoint.
+  OtlpResourceAttributes:
+    Type: String
+    Default: ""
+    MaxLength: 256
+    Description: Extra resource attributes on every metric, as key=value pairs separated by commas (no spaces). Use each key once, because a repeated key passes this form but stops the control plane at start. Needs OtlpEndpoint.
+    AllowedPattern: '^$|^[^\s,="\\]+=[^\s,="\\]+(,[^\s,="\\]+=[^\s,="\\]+)*$'
+  AlertsSlack:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: true sends alerts to Slack and creates the <stack>/alerts/slack-webhook-url placeholder for the incoming webhook URL.
+  AlertsWebhookUrl:
+    Type: String
+    Default: ""
+    MaxLength: 256
+    Description: https URL that receives alerts as signed POST requests. Stored in plain text in server.yaml and in the function's environment, so keep tokens out of it. A value creates the <stack>/alerts/webhook-signing-secret placeholder.
+    AllowedPattern: '^$|^https://[A-Za-z0-9._-]+(:[0-9]{1,5})?([/?]([^\s"\\#%]|%[0-9A-Fa-f]{2})*)?$'
+  AlertsEmailHost:
+    Type: String
+    Default: ""
+    MaxLength: 253
+    Description: SMTP host name for alert email, without scheme or port. Empty sends no email.
+    AllowedPattern: '^$|^[^\s:/"\\]+$'
+  AlertsEmailPort:
+    Type: Number
+    Default: 587
+    MinValue: 1
+    MaxValue: 65535
+    Description: SMTP port. AWS blocks outbound port 25 from Lambda.
+  AlertsEmailFrom:
+    Type: String
+    Default: ""
+    MaxLength: 254
+    Description: Sender address (required with AlertsEmailHost).
+    AllowedPattern: '^$|^[A-Za-z0-9_%+''-]+(\.[A-Za-z0-9_%+''-]+)*@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$'
+  AlertsEmailTo:
+    Type: String
+    Default: ""
+    MaxLength: 512
+    Description: Comma-separated recipient addresses, no spaces (required with AlertsEmailHost).
+    AllowedPattern: '^$|^[A-Za-z0-9_%+''-]+(\.[A-Za-z0-9_%+''-]+)*@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*(,[A-Za-z0-9_%+''-]+(\.[A-Za-z0-9_%+''-]+)*@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*)*$'
+  AlertsEmailUsername:
+    Type: String
+    Default: ""
+    MaxLength: 256
+    Description: SMTP user name. A value creates the <stack>/alerts/smtp-password placeholder; empty sends without authentication.
+    AllowedPattern: '^$|^[^\s"\\]+$'
   RunnerImageArm64:
     Type: String
     Default: ""
@@ -224,6 +295,21 @@ Rules:
         AssertDescription: OidcClientId is required when OidcIssuer is set.
       - Assert: !Not [!And [!Equals [!Ref OidcAllowedEmails, ""], !Equals [!Ref OidcAllowedDomains, ""], !Equals [!Ref OidcAllowedGroups, ""]]]
         AssertDescription: Set at least one of OidcAllowedEmails, OidcAllowedDomains or OidcAllowedGroups when OidcIssuer is set.
+  OtlpInputs:
+    RuleCondition: !Equals [!Ref OtlpEndpoint, ""]
+    Assertions:
+      - Assert: !And [!Equals [!Ref OtlpHeaders, "false"], !Equals [!Ref OtlpResourceAttributes, ""]]
+        AssertDescription: OtlpHeaders and OtlpResourceAttributes need OtlpEndpoint.
+  AlertsEmailComplete:
+    RuleCondition: !Not [!Equals [!Ref AlertsEmailHost, ""]]
+    Assertions:
+      - Assert: !And [!Not [!Equals [!Ref AlertsEmailFrom, ""]], !Not [!Equals [!Ref AlertsEmailTo, ""]]]
+        AssertDescription: AlertsEmailFrom and AlertsEmailTo are required when AlertsEmailHost is set.
+  AlertsEmailInputs:
+    RuleCondition: !Equals [!Ref AlertsEmailHost, ""]
+    Assertions:
+      - Assert: !And [!Equals [!Ref AlertsEmailFrom, ""], !Equals [!Ref AlertsEmailTo, ""], !Equals [!Ref AlertsEmailUsername, ""]]
+        AssertDescription: AlertsEmailFrom, AlertsEmailTo and AlertsEmailUsername need AlertsEmailHost.
   RunnerImageWithoutBuild:
     RuleCondition: !Equals [!Ref RunnerImageBuild, "false"]
     Assertions:
@@ -266,6 +352,14 @@ Conditions:
   HasAllowedEmails: !Not [!Equals [!Ref OidcAllowedEmails, ""]]
   HasAllowedDomains: !Not [!Equals [!Ref OidcAllowedDomains, ""]]
   HasAllowedGroups: !Not [!Equals [!Ref OidcAllowedGroups, ""]]
+  HasOtlp: !Not [!Equals [!Ref OtlpEndpoint, ""]]
+  HasOtlpHeaders: !And [!Condition HasOtlp, !Equals [!Ref OtlpHeaders, "true"]]
+  HasOtlpResourceAttributes: !Not [!Equals [!Ref OtlpResourceAttributes, ""]]
+  HasAlertsSlack: !Equals [!Ref AlertsSlack, "true"]
+  HasAlertsWebhook: !Not [!Equals [!Ref AlertsWebhookUrl, ""]]
+  HasAlertsEmail: !Not [!Equals [!Ref AlertsEmailHost, ""]]
+  HasAlertsEmailAuth: !And [!Condition HasAlertsEmail, !Not [!Equals [!Ref AlertsEmailUsername, ""]]]
+  HasAlerts: !Or [!Condition HasAlertsSlack, !Condition HasAlertsWebhook, !Condition HasAlertsEmail]
 
 Resources:
   Table:
@@ -533,6 +627,34 @@ Resources:
       Name: !Sub "${AWS::StackName}/buildkite/api-token"
       Description: Optional Buildkite REST API token with read_build_logs (failure triage logs), read_builds and write_builds (retry jobs whose machine was lost). Empty until you put a value.
 
+  OtlpHeadersSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: HasOtlpHeaders
+    Properties:
+      Name: !Sub "${AWS::StackName}/telemetry/otlp-headers"
+      Description: Authentication headers of the OTLP metrics receiver. Empty until you put a value.
+
+  AlertsSlackWebhookUrlSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: HasAlertsSlack
+    Properties:
+      Name: !Sub "${AWS::StackName}/alerts/slack-webhook-url"
+      Description: Slack incoming webhook URL for alerts. Empty until you put a value.
+
+  AlertsWebhookSigningSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: HasAlertsWebhook
+    Properties:
+      Name: !Sub "${AWS::StackName}/alerts/webhook-signing-secret"
+      Description: Key that signs alert webhook requests. Empty until you put a value.
+
+  AlertsSmtpPasswordSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: HasAlertsEmailAuth
+    Properties:
+      Name: !Sub "${AWS::StackName}/alerts/smtp-password"
+      Description: SMTP password for alert email. Empty until you put a value.
+
   Vpc:
     Type: AWS::EC2::VPC
     Condition: CreateNetwork
@@ -727,7 +849,7 @@ Resources:
     Properties:
       Name: !Sub "/${AWS::StackName}/server.yaml"
       Type: String
-      Tier: Standard
+      Tier: Intelligent-Tiering
       Description: spotlane-server server.yaml (no secrets; secrets live in Secrets Manager)
       Value: !Sub
         - |
@@ -758,6 +880,8 @@ Resources:
             sessionKeySecretName: auth/session-keys
           ${OIDCBlock}
           ${CacheBlock}
+          ${TelemetryBlock}
+          ${AlertsBlock}
           images:
             ubuntu24-full-arm64:
               aws: "${Arm64Image}"
@@ -813,6 +937,30 @@ Resources:
           CacheBlock: !If
             - CreateCache
             - !Sub "cache: {retentionDays: ${CacheRetentionDays}, aws: {bucket: ${CacheBucket}, region: ${AWS::Region}}}"
+            - ""
+          TelemetryBlock: !If
+            - HasOtlp
+            - !Join
+              - ""
+              - - !Sub "telemetry: {otlp: {endpoint: \"${OtlpEndpoint}\", temporality: ${OtlpTemporality}"
+                - !If [HasOtlpHeaders, ", headersSecret: telemetry/otlp-headers", ""]
+                - !If [HasOtlpResourceAttributes, !Sub [", resourceAttributes: {\"${L}\"}", { L: !Join ["\", \"", !Split [",", !Join ["\": \"", !Split ["=", !Ref OtlpResourceAttributes]]]] }], ""]
+                - "}}"
+            - ""
+          AlertsBlock: !If
+            - HasAlerts
+            - !Join
+              - "\n"
+              - - "alerts:"
+                - !If [HasAlertsSlack, "  slack: {urlSecret: alerts/slack-webhook-url}", ""]
+                - !If [HasAlertsWebhook, !Sub "  webhook: {url: \"${AlertsWebhookUrl}\", signingSecret: alerts/webhook-signing-secret}", ""]
+                - !If
+                  - HasAlertsEmail
+                  - !Sub
+                    - "  email: {host: \"${AlertsEmailHost}\", port: ${AlertsEmailPort}, from: \"${AlertsEmailFrom}\", to: [\"${To}\"]${Auth}}"
+                    - To: !Join ["\", \"", !Split [",", !Ref AlertsEmailTo]]
+                      Auth: !If [HasAlertsEmailAuth, !Sub ", username: \"${AlertsEmailUsername}\", passwordSecret: alerts/smtp-password", ""]
+                  - ""
             - ""
           OIDCBlock: !If
             - HasOIDC
@@ -1448,13 +1596,19 @@ Resources:
               - Sid: WriteSecrets
                 Effect: Allow
                 Action: secretsmanager:PutSecretValue
-                Resource: !If
-                  - UseGitHub
-                  - [!Ref SessionKeysSecret, !Ref GitHubPrivateKeySecret, !Ref GitHubWebhookSecret]
-                  - !If
-                    - UseGitLab
-                    - [!Ref SessionKeysSecret, !Ref GitLabApiTokenSecret, !Ref GitLabWebhookSecret]
-                    - [!Ref SessionKeysSecret, !Ref BuildkiteWebhookSecret, !Ref BuildkiteAgentTokenSecret, !Ref BuildkiteApiTokenSecret]
+                Resource:
+                  - !Ref SessionKeysSecret
+                  - !If [UseGitHub, !Ref GitHubPrivateKeySecret, !Ref "AWS::NoValue"]
+                  - !If [UseGitHub, !Ref GitHubWebhookSecret, !Ref "AWS::NoValue"]
+                  - !If [UseGitLab, !Ref GitLabApiTokenSecret, !Ref "AWS::NoValue"]
+                  - !If [UseGitLab, !Ref GitLabWebhookSecret, !Ref "AWS::NoValue"]
+                  - !If [UseBuildkite, !Ref BuildkiteWebhookSecret, !Ref "AWS::NoValue"]
+                  - !If [UseBuildkite, !Ref BuildkiteAgentTokenSecret, !Ref "AWS::NoValue"]
+                  - !If [UseBuildkite, !Ref BuildkiteApiTokenSecret, !Ref "AWS::NoValue"]
+                  - !If [HasOtlpHeaders, !Ref OtlpHeadersSecret, !Ref "AWS::NoValue"]
+                  - !If [HasAlertsSlack, !Ref AlertsSlackWebhookUrlSecret, !Ref "AWS::NoValue"]
+                  - !If [HasAlertsWebhook, !Ref AlertsWebhookSigningSecret, !Ref "AWS::NoValue"]
+                  - !If [HasAlertsEmailAuth, !Ref AlertsSmtpPasswordSecret, !Ref "AWS::NoValue"]
               - Sid: BlobObjects
                 Effect: Allow
                 Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
@@ -1619,6 +1773,17 @@ Resources:
               - !Ref OidcAllowedEmails
               - !Ref OidcAllowedDomains
               - !Ref OidcAllowedGroups
+              - !Ref OtlpEndpoint
+              - !Ref OtlpTemporality
+              - !Ref OtlpHeaders
+              - !Ref OtlpResourceAttributes
+              - !Ref AlertsSlack
+              - !Ref AlertsWebhookUrl
+              - !Ref AlertsEmailHost
+              - !Ref AlertsEmailPort
+              - !Ref AlertsEmailFrom
+              - !Ref AlertsEmailTo
+              - !Ref AlertsEmailUsername
 
   ServerAsyncConfig:
     Type: AWS::Lambda::EventInvokeConfig

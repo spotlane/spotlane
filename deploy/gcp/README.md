@@ -24,6 +24,7 @@ control plane, not by Terraform.
 | Secret Manager | `spotlane-auth_2Fadmin-token`, `spotlane-auth_2Fsession-keys` | admin token and session keys, 64 random letters and digits each, generated without touching state; see [Authentication](#authentication) |
 | Secret Manager | `spotlane-auth_2Foidc-client-secret` | only for a confidential OIDC client |
 | Secret Manager | `spotlane-github_2Fprivate-key`, … | CI credentials, see [CI secrets](#ci-secrets) |
+| Secret Manager | `spotlane-telemetry_2Fotlp-headers`, `spotlane-alerts_2F…` | only for the metrics and alert features that need them, see [Metrics and alerts](#metrics-and-alerts) |
 | Secret Manager | `spotlane-server-config` | the rendered `server.yaml`, mounted read-only at `/etc/spotlane/server.yaml` |
 | (all secrets) | | user-managed replication in `region` (or `secret_replica_locations`); see [Locked-down organizations](#locked-down-organizations) |
 | VPC network + one subnet per runner region | `spotlane-runners` | no firewall rules for runners, so only the implied deny-ingress / allow-egress rules apply to them (the build SSH rule targets build VMs only). Not created when `runner_subnetworks` is set |
@@ -363,6 +364,12 @@ job, scheduler job, firewall rule, service accounts and custom role, and leaves 
 | `ci_secrets_version` | `0` | `≥ 1` writes the `*_secret`/`*_token`/`*_key` variables; increment to rotate |
 | `github_private_key`, `github_webhook_secret`, `gitlab_api_token`, `gitlab_webhook_secret`, `buildkite_webhook_secret`, `buildkite_agent_token` | `null` | Ephemeral, write-only; pass via `TF_VAR_…` |
 | `buildkite_api_token_version`, `buildkite_api_token` | `0`, `null` | Optional Buildkite REST API token: `read_build_logs` for failure-triage logs, `read_builds` and `write_builds` to retry jobs whose machine was lost; `≥ 1` writes it |
+| `otlp` | `null` | Metrics export: `endpoint`, `temporality` (`cumulative` or `delta`), `headers` (`true` creates the secret for authentication headers, needs `https`), `resource_attributes`. See [Metrics and alerts](#metrics-and-alerts) |
+| `alerts_slack` | `false` | Send alerts to a Slack incoming webhook |
+| `alerts_webhook_url` | `null` | `https` URL that receives alerts as signed POST requests |
+| `alerts_email` | `null` | Alert email: `host`, `port` (587), `from`, `to`, `username` (`null` sends without authentication) |
+| `otlp_headers`, `alerts_slack_webhook_url`, `alerts_webhook_signing_secret`, `alerts_smtp_password` | `null` | Ephemeral, write-only; pass via `TF_VAR_…` |
+| `otlp_headers_version`, `alerts_slack_webhook_url_version`, `alerts_webhook_signing_secret_version`, `alerts_smtp_password_version` | `0` | `≥ 1` writes the value above; increment to rotate |
 | `keys_version` | `1` | Increment to rotate `token-key` and `internal-key` |
 | `scheduler` | `{}` | `launch_timeout`, `job_timeout`, `queue_timeout`, `default_org`, `default_image` |
 | `max_instances_public` / `max_instances_internal` | `10` / `5` | Cost caps |
@@ -391,6 +398,7 @@ already satisfies the ones marked "default".
 | `compute.trustedImageProjects` | allow `project_id` (built images) and `ubuntu-os-cloud` (base image of the builds), plus any project that holds `runner_images`. Images in another project: list it in `runner_image_projects` |
 | `compute.requireShieldedVm` | **not supported yet**: the server does not set Secure Boot on runner VMs (see [Open points](#open-points)). Image build VMs: `runner_image_build_shielded_vm = true` |
 | `iam.disableCrossProjectServiceAccountUsage` | default: every service account (`spotlane-controller`, `spotlane-scheduler`, `spotlane-runner`, `spotlane-builder`, `spotlane-build-vm`) is created in `project_id` and attached only to resources there; no service account from another project is attached |
+| `run.allowedVPCEgress` = `all-traffic` | **not supported**: the Cloud Run services attach to no VPC, and the policy [blocks such deployments](https://cloud.google.com/run/docs/securing/using-vpc-service-controls) |
 | CMEK required (`gcp.restrictNonCmekServices`) | `kms_key`; Cloud Tasks and Cloud Scheduler need extra steps, see [CMEK](#cmek). The image builder job uses the key; built images and build VM disks do not yet (see [Runner images](#runner-images)) |
 | APIs checked in the caller's project | see the API table above; `billing_project` sends an explicit quota project |
 
@@ -496,6 +504,7 @@ Run it keyless (workload identity federation or an attached service account); no
 | Direct VPC egress | only the image builder job (`runner_image_build`), into the build region's subnet, private ranges only |
 | Egress | `runner_external_ip = true` (the org must allow external IPs), or `false` with Cloud NAT on the runner subnet, owned by the host. Image builds always need Cloud NAT on the build subnet |
 | Firewall | egress, the implied allow-egress is enough. With `runner_image_build` one ingress rule: `tcp:22` (and `tcp:5986` for Windows images) from the build subnet's primary range to `spotlane-build-vm@PROJECT` (`terraform output image_build_firewall`). Optional IAP SSH: `35.235.240.0/20` to `tcp:22`, target service account `spotlane-runner@PROJECT` |
+| Control plane egress | nothing in the host network: the Cloud Run services reach the internet directly, including OTLP, Slack, webhook and SMTP hosts for [metrics and alerts](#metrics-and-alerts) |
 | Routes | runners use the host's routes, including future VPN or Interconnect routes |
 | Untrusted code | prefer the [isolated own network](#isolated-network-for-untrusted-code) over Shared VPC for runners that build fork or untrusted pull requests |
 
@@ -626,8 +635,8 @@ repository key of every bucket.
 | `spotlane-controller` | `roles/iam.serviceAccountUser` | `spotlane-runner` | attach the runner service account to VMs |
 | `spotlane-controller` | `roles/storage.objectUser` | bucket | blobs |
 | `spotlane-controller` | `roles/storage.objectUser` | cache bucket | cache entries; runner VMs get signed URLs, no role |
-| `spotlane-controller` | `roles/secretmanager.secretAccessor` | each runtime secret (keys, CI, auth) and `server-config` | secrets, config mount |
-| `spotlane-controller` | `roles/secretmanager.secretVersionAdder` | `auth/session-keys` and the enabled CI providers' secrets | session-key rotation; setup wizard `POST /api/v1/setup/secrets` |
+| `spotlane-controller` | `roles/secretmanager.secretAccessor` | each runtime secret (keys, CI, auth, metrics and alerts) and `server-config` | secrets, config mount |
+| `spotlane-controller` | `roles/secretmanager.secretVersionAdder` | `auth/session-keys` and the enabled CI providers', metrics and alert secrets | session-key rotation; setup wizard and Settings page `POST /api/v1/setup/secrets` |
 | `spotlane-controller` | `roles/run.invoker` | internal service | OIDC identity of Cloud Tasks pushes |
 | `spotlane-scheduler` | `roles/run.invoker` | internal service | OIDC identity of the tick job |
 | `spotlane-scheduler` | `roles/run.invoker` | the `NAME-image-builder` job | OAuth identity of the weekly rebuild (`run.jobs.run`), nothing else |
@@ -747,6 +756,84 @@ auth:
 The server reads them at start-up and fails if a version is missing, except `buildkite/api-token`:
 without a version, failure triage works without Buildkite job logs and jobs lost to a spot
 interruption are not retried.
+
+## Metrics and alerts
+
+Both are off by default, and then `server.yaml` has no `telemetry` or `alerts` section. A server
+older than these settings refuses the sections at start, so upgrade the server image before (or
+together with) turning them on. Alert rules (daily budget, muted alerts, cost reports) are not
+installer settings: set them under `alerts:` in the organization's `spotlane.yml`.
+
+```hcl
+otlp = {
+  endpoint            = "https://otlp.example.com"
+  headers             = true
+  resource_attributes = { "deployment.environment.name" = "prod" }
+}
+
+alerts_slack       = true
+alerts_webhook_url = "https://hooks.example.com/spotlane"
+alerts_email = {
+  host     = "smtp.example.com"
+  from     = "Spotlane <ci@example.com>"
+  to       = ["ops@example.com"]
+  username = "apikey"
+}
+```
+
+Each feature that needs a secret creates it (`terraform output monitoring_secret_ids`), and the
+controller can read it and add versions:
+
+| Secret | Value | While unset |
+|---|---|---|
+| `telemetry/otlp-headers` | one `Name=Value` header per line, or separated by commas. A comma or a percent sign inside a value must be percent-encoded (`%2C`, `%25`) | exports go out without headers |
+| `alerts/slack-webhook-url` | the [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) URL (`https://hooks.slack.com/…` or `https://hooks.slack-gov.com/…`) | Slack alerts fail |
+| `alerts/webhook-signing-secret` | any random string, for example `openssl rand -hex 32`. `X-Spotlane-Alert-Signature` is then `v1=` and the hex HMAC-SHA256 of `<X-Spotlane-Alert-Timestamp>.<body>` | requests are sent unsigned |
+| `alerts/smtp-password` | the SMTP password | email alerts fail |
+
+Enter the values on the dashboard's Settings page, signed in with the admin token, or with gcloud:
+
+```sh
+printf %s 'api-key=<key>' | gcloud secrets versions add spotlane-telemetry_2Fotlp-headers --data-file=-
+```
+
+Or let Terraform write them, as with the CI secrets, without storing them in state: export
+`TF_VAR_otlp_headers`, `TF_VAR_alerts_slack_webhook_url`, `TF_VAR_alerts_webhook_signing_secret` or
+`TF_VAR_alerts_smtp_password` and set the matching `…_version` variable to `1` (increment to rotate).
+Values written outside Terraform need no apply: alert secrets are read for every message, headers
+are cached for up to 5 minutes.
+
+**Backends.** Metrics go out once a minute with the tick as OTLP over HTTP (protobuf, gzip) to
+`<endpoint>/v1/metrics`; an endpoint that already ends in `/v1/metrics` is used as is.
+
+| Backend | Endpoint | Temporality | Headers secret |
+|---|---|---|---|
+| [Grafana Cloud](https://grafana.com/docs/grafana-cloud/send-data/otlp/send-data-otlp/) | `https://otlp-gateway-<region>.grafana.net/otlp` | `cumulative` | `Authorization=Basic <base64 of instance-id:token>` |
+| [Datadog](https://docs.datadoghq.com/opentelemetry/setup/otlp_ingest/metrics/) | `https://otlp.datadoghq.com` (use your site's host) | `delta` | `dd-api-key=<API key>` |
+
+Datadog accepts only delta sums and histograms: it answers a cumulative export with success and
+drops those metrics. Use `delta` for any backend with that rule, `cumulative` for
+Prometheus-style ones.
+
+**Network.** The internal service sends both: metrics from the tick, alerts from the queue; the
+public service sends the test messages of the Settings page. Neither is attached to a VPC, so both
+[reach the internet](https://cloud.google.com/run/docs/configuring/static-outbound-ip) directly in
+every network mode of this module, including Shared VPC and `runner_external_ip = false`; Cloud NAT
+and host firewall rules apply only to runner and build VMs. They must reach the OTLP
+endpoint, `hooks.slack.com`, the alert webhook's host (all HTTPS) and the SMTP host on its port.
+The source address is shared and changes, so a receiver cannot allowlist it, and a receiver
+that is reachable only inside a VPC does not work. Email always uses TLS: implicit on port 465,
+STARTTLS (required) on any other port. Google Cloud
+[blocks port 25](https://cloud.google.com/compute/docs/tutorials/sending-mail); use 587 or 465.
+
+`alerts_webhook_url` is stored in plain text in `server.yaml` and in the Terraform state, so do not
+put a token in it. URLs need a host name or an IPv4 address; IPv6 literals are rejected.
+
+**Turning a feature off deletes its secret.** With `otlp = null` or `headers = false`,
+`alerts_slack = false`, `alerts_webhook_url = null`, or `alerts_email` without a `username`, the next
+apply destroys the feature's secret and all its versions. Turning the feature on again creates an
+empty secret, so the value must be entered again, or written by Terraform if the matching
+`…_version` and `TF_VAR_…` are still set.
 
 ## Networking and cost
 
@@ -985,7 +1072,7 @@ database).
 | Cloud Run (internal) tick | 43,200 requests, ~0.5 s × 1 vCPU, 0.5 GiB | yes (2 M requests, 180,000 vCPU-s, 360,000 GiB-s) | ≈ $0.52 CPU + $0.03 memory + $0.02 requests |
 | Firestore | ~4 queries per tick, each billed ≥ 1 read: ~175,000 reads | yes (50,000 reads/day) | ≈ $0.05 |
 | Cloud Scheduler | 2 jobs (tick, weekly image build) | yes (3 jobs) | $0.20 |
-| Secret Manager | 7 active versions (2 keys, 2 auth, config, 2 GitHub; 8 with a confidential OIDC client), a few hundred accesses | 6 versions and 10,000 accesses are free | ≈ $0.42 (the 7th version ≈ $0.06 beyond the free tier) |
+| Secret Manager | 7 active versions (2 keys, 2 auth, config, 2 GitHub; 8 with a confidential OIDC client), a few hundred accesses | 6 versions and 10,000 accesses are free | ≈ $0.42 (the 7th version ≈ $0.06 beyond the free tier); each metrics or alert secret adds ≈ $0.06 |
 | Cloud Tasks, Storage, Compute API, Billing Catalog API | ~0 | — | ~$0 |
 | Runner VMs, external IPs | none | — | $0 |
 
@@ -1121,6 +1208,9 @@ terraform destroy -var firestore_deletion_policy=DELETE
 - Cloud Run service-to-service auth, `X-Serverless-Authorization` signature removal, ID token audience: https://cloud.google.com/run/docs/authenticating/service-to-service
 - Cloud Run ingress `internal` sources (Cloud Scheduler, Cloud Tasks, same project, default URL): https://cloud.google.com/run/docs/securing/ingress
 - Cloud Run deterministic URL `https://SERVICE-PROJECT_NUMBER.REGION.run.app`: https://cloud.google.com/run/docs/triggering/https-request
+- Cloud Run outbound addresses: https://cloud.google.com/run/docs/configuring/static-outbound-ip
+- `run.allowedVPCEgress`: https://cloud.google.com/run/docs/securing/using-vpc-service-controls
+- Outbound port 25: https://cloud.google.com/compute/docs/tutorials/sending-mail
 - Cloud Run custom audiences: https://cloud.google.com/run/docs/configuring/custom-audiences
 - Cloud Run with Cloud Tasks (`roles/run.invoker`, enqueuer): https://cloud.google.com/run/docs/triggering/using-tasks
 - Cloud Run with Cloud Scheduler (OIDC, audience = service URL): https://cloud.google.com/run/docs/triggering/using-scheduler

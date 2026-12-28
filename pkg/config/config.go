@@ -18,6 +18,7 @@ type Config struct {
 	Images   map[string]Image       `yaml:"images,omitempty" json:"images,omitempty"`
 	Runners  map[string]Runner      `yaml:"runners,omitempty" json:"runners,omitempty"`
 	Pools    map[string]Pool        `yaml:"pools,omitempty" json:"pools,omitempty"`
+	Alerts   Alerts                 `yaml:"alerts,omitempty" json:"alerts,omitzero"`
 }
 
 type Defaults struct {
@@ -142,6 +143,9 @@ func (c *Config) Validate() error {
 		if err := c.validatePool(name, p); err != nil {
 			return fmt.Errorf("config: pool %q %w", name, err)
 		}
+	}
+	if err := c.Alerts.validate(); err != nil {
+		return fmt.Errorf("config: alerts: %w", err)
 	}
 	return nil
 }

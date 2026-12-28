@@ -47,6 +47,7 @@ func TestSchemaMatchesConfig(t *testing.T) {
 	}{
 		"config":        {s, Config{}},
 		"defaults":      {s.Properties["defaults"], Defaults{}},
+		"alerts":        {s.Properties["alerts"], Alerts{}},
 		"image":         {s.Defs["image"], Image{}},
 		"runner":        {s.Defs["runner"], Runner{}},
 		"pool":          {s.Defs["pool"], Pool{}},

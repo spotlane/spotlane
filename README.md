@@ -151,6 +151,32 @@ pools:
 `spotlane import runs-on` converts RunsOn schedules. The start time is included and the end time is
 not; anything it cannot express is reported as a warning.
 
+## Metrics and alerts
+
+Both are off until you turn them on in the installer ([AWS](deploy/aws/README.md),
+[GCP](deploy/gcp/README.md), [Azure](deploy/azure/README.md)).
+
+- **Metrics** go to any OpenTelemetry (OTLP/HTTP) backend once a minute: jobs, queue and run times,
+  runners, interruptions, warm pools and spend.
+- **Alerts** go to Slack, email or a signed webhook when a job never starts, loses its machine for
+  good or times out, when a warm pool keeps failing, when the control plane reports errors, or when
+  the daily budget is reached. Repeated events are grouped into one message.
+
+Choose what you hear about in `spotlane.yml`:
+
+```yaml
+version: 1
+alerts:
+  mute: [job_timeout]
+  dailyBudgetUsd: 50
+  budgetThresholds: [80, 100]
+  costReport: weekly
+```
+
+The kinds are `job_not_started`, `job_interrupted`, `job_timeout`, `pool_failing`, `control_plane` and
+`budget`. The budget only sends alerts; it never stops a job. Days are in UTC, and a job's cost counts
+when it ends. Control planes older than this feature reject a file with `alerts:`, so upgrade first.
+
 ## CLI
 
 ```bash
